@@ -1,5 +1,13 @@
 # @fungi.computer/carrier
 
+## 0.2.9
+
+### Patch Changes
+
+- Changes since 0.2.8:
+
+  - fix(carrier): expire terminal mail in bounded batches
+
 ## 0.2.8
 
 ### Patch Changes

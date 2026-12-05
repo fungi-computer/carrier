@@ -174,7 +174,12 @@ it("retries a temporary provider rejection after backoff under the same owner", 
   const sent = await carrier.get("temporary-1");
   expect(sent.status).toBe("provider_accepted");
   expect(sent.providerMessageId).toBe("provider-2");
-  expect(await storage.getAlarm()).toBeNull();
+  expect(await storage.getAlarm()).toBeGreaterThan(
+    Date.now() +
+      carrierPolicy.terminalRetentionMs -
+      carrierPolicy.retry.maxDelayMs -
+      1,
+  );
 });
 
 it("finishes a permanent provider rejection without another invocation and logs it", async () => {
@@ -189,7 +194,12 @@ it("finishes a permanent provider rejection without another invocation and logs 
     providerRejection: { code: "E_SENDER_NOT_VERIFIED", class: "permanent" },
   });
   expect(calls).toBe(1);
-  expect(await storage.getAlarm()).toBeNull();
+  expect(await storage.getAlarm()).toBeGreaterThan(
+    Date.now() +
+      carrierPolicy.terminalRetentionMs -
+      carrierPolicy.retry.maxDelayMs -
+      1,
+  );
   expect(logged).toHaveBeenCalledExactlyOnceWith("Carrier delivery failed", {
     id: "permanent-1",
     class: "permanent",
@@ -271,4 +281,42 @@ it("refuses a submission over the per-recipient cap without a provider attempt",
   ).toBe("queued");
   vi.advanceTimersByTime(windowMs);
   expect((await carrier.send(submission("cap-later"))).status).toBe("queued");
+});
+
+it("retains an idle expiry alarm, prunes once due, and removes the alarm after the last receipt", async () => {
+  await carrier.send(submission("idle-retention"));
+  await drain();
+  const expiry = Date.now() + carrierPolicy.terminalRetentionMs + 1;
+  expect(await storage.getAlarm()).toBe(expiry);
+  vi.setSystemTime(expiry - 1);
+  await carrier.alarm();
+  expect(await carrier.get("idle-retention")).toBeDefined();
+  vi.setSystemTime(expiry);
+  await carrier.alarm();
+  expect(await carrier.get("idle-retention")).toBeUndefined();
+  expect(await storage.getAlarm()).toBeNull();
+  expect(calls).toBe(1);
+});
+
+it("rearms a bounded terminal backlog until every due batch is removed", async () => {
+  for (let i = 0; i < 130; i++) {
+    const id = `backlog-${String(i)}`;
+    storage.sql.exec(
+      "INSERT INTO carrier_emails(id,fingerprint,status,job_id,accepted_at,terminal_at) VALUES(?,?,'refused',?,1,?)",
+      id,
+      id,
+      id,
+      Date.now() - carrierPolicy.terminalRetentionMs - 1,
+    );
+  }
+  for (const remaining of [66, 2, 0]) {
+    await carrier.alarm();
+    expect(
+      storage.sql.exec("SELECT COUNT(*) AS n FROM carrier_emails").toArray(),
+    ).toEqual([{ n: remaining }]);
+    expect(await storage.getAlarm()).toBe(
+      remaining === 0 ? null : Date.now() + 5_000,
+    );
+  }
+  expect(calls).toBe(0);
 });

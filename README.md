@@ -147,7 +147,9 @@ acceptance. It does not mean the provider accepted the email or delivered it.
 **Replay.** Use a stable source ID across handoff retries. A repeated ID with
 identical content returns the existing receipt. Changing its content, envelope,
 headers or expiry produces `CarrierError` with `code: "conflict"`. `get()`
-returns `undefined` when the ID is absent.
+returns `undefined` when the ID is absent. Replay protection lasts while the
+receipt is retained; producers must not retry a terminal ID after its retention
+window.
 
 **Dispatch evidence.** Carrier records dispatch intent before it invokes the
 provider. A successful response records `provider_accepted` and its
@@ -161,7 +163,12 @@ delivery. Work interrupted before dispatch intent recovers safely.
 **Statuses.** A receipt's `status` is one of `queued`, `dispatching`,
 `provider_accepted`, `outcome_unknown`, `rejected`, `refused`, `expired` or
 `superseded`. Terminal receipts keep identities and dispatch evidence. Carrier
-removes their stored content.
+removes their stored content. Terminal receipts and recipient Messages expire 30
+days after settlement. Each tick deletes at most 64 expired Emails and their
+Messages; queued and dispatching Emails are never selected. Native alarms retain
+an expiry wake even when no delivery is pending. Other hosts must schedule
+`nextRetentionAt()` as well as dispatch wakes. Existing terminal receipts whose
+settlement time is unknown receive a full 30-day window from migration.
 
 **Provider rejections and retries.** The Cloudflare transport decodes the
 binding's documented error `code`. A whole-request refusal before acceptance is
@@ -484,8 +491,7 @@ No email is sent by these fixtures.
 - There is no exactly-once delivery promise. `outcome_unknown` is final, and a
   new ID for the same email can duplicate it.
 - Recipient Messages stay `unconfirmed`. Carrier does not ingest provider
-  delivery events or correlate them with receipts, and it does not expire
-  terminal receipts.
+  delivery events or correlate them with receipts.
 - Run exactly one owner per store at a time. Simultaneous owners of the same
   store are unsupported.
 - The test suite does not exercise real mail delivery, provider MIME generation

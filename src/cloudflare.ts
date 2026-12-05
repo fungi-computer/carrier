@@ -70,7 +70,13 @@ export async function createCloudflareCarrier(
       ? configuration
       : { ...configuration, canSend: options.canSend },
   );
-  if (await carrier.hasPendingWork()) await arm();
+  const schedule = async () => {
+    if (await carrier.hasPendingWork()) return arm();
+    const retentionAt = await carrier.nextRetentionAt();
+    if (retentionAt === null) await storage.deleteAlarm();
+    else await storage.setAlarm(Math.max(Date.now() + 5_000, retentionAt));
+  };
+  await schedule();
   let active: Promise<void> | undefined;
   const alarm = () => {
     if (active !== undefined) return active;
@@ -79,8 +85,7 @@ export async function createCloudflareCarrier(
       await arm();
       await carrier.tick();
       await storage.transaction(async () => {
-        if (await carrier.hasPendingWork()) await arm();
-        else await storage.deleteAlarm();
+        await schedule();
       });
     })();
     active = operation;

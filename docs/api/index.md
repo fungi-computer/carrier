@@ -82,6 +82,7 @@ type Carrier = Readonly<{
   get: (id) => Promise<Receipt | undefined>;
   tick: () => Promise<void>;
   hasPendingWork: () => Promise<boolean>;
+  nextRetentionAt: () => Promise<number | null>;
 }>;
 ```
 
@@ -312,6 +313,7 @@ function createCarrier(options): Promise<Readonly<{
     | undefined>;
   tick: () => Promise<void>;
   hasPendingWork: () => Promise<boolean>;
+  nextRetentionAt: () => Promise<number | null>;
 }>>;
 ```
 
@@ -340,4 +342,5 @@ store are unsupported. Native adapters supply their runtime ownership.
 `providerRejection?`: `Readonly`\<\{ `code`: ...; `class`: ...; \}\>;
 `messages`: readonly `Readonly`\<\{ `id`: ...; `recipient`: ...; `roles`: ...;
 `status`: ...; \}\>[]; \}\> \| `undefined`\>; `tick`: () => `Promise`\<`void`\>;
-`hasPendingWork`: () => `Promise`\<`boolean`\>; \}\>\>
+`hasPendingWork`: () => `Promise`\<`boolean`\>; `nextRetentionAt`: () =>
+`Promise`\<`number` \| `null`\>; \}\>\>

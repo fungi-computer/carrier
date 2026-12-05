@@ -31,6 +31,8 @@ export type Carrier = Readonly<{
   tick: () => Promise<void>;
   /** Report whether the runtime must retain a recovery wake. */
   hasPendingWork: () => Promise<boolean>;
+  /** Earliest terminal-receipt expiry; hosts retain a wake even without pending dispatch. */
+  nextRetentionAt: () => Promise<number | null>;
 }>;
 
 const run = <A>(operation: Effect.Effect<A, CarrierError>): Promise<A> =>
@@ -55,5 +57,6 @@ export async function createCarrier(options: Options): Promise<Carrier> {
     get: (id) => run(owner.get(id)),
     tick: () => run(owner.tick),
     hasPendingWork: () => run(owner.hasPendingWork),
+    nextRetentionAt: () => run(owner.nextRetentionAt),
   };
 }

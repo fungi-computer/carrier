@@ -167,9 +167,10 @@ export function openOwner(options: Options) {
     providerId: string | null = null,
   ) => {
     sql.exec(
-      "UPDATE carrier_emails SET status=?,provider_id=?,content=NULL,retry_at=NULL WHERE id=?",
+      "UPDATE carrier_emails SET status=?,provider_id=?,content=NULL,retry_at=NULL,terminal_at=? WHERE id=?",
       status,
       providerId,
+      options.now(),
       id,
     );
   };
@@ -314,6 +315,21 @@ export function openOwner(options: Options) {
           "CREATE TABLE IF NOT EXISTS carrier_emails (id TEXT PRIMARY KEY,content TEXT,fingerprint TEXT NOT NULL,status TEXT NOT NULL,job_id TEXT NOT NULL UNIQUE,provider_id TEXT,accepted_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,retry_at INTEGER,error_code TEXT,error_class TEXT) STRICT",
         );
         sql.exec(
+          "CREATE INDEX IF NOT EXISTS carrier_emails_open ON carrier_emails(id) WHERE status IN ('queued','dispatching')",
+        );
+        const columns = sql.exec("PRAGMA table_info(carrier_emails)").toArray();
+        if (!columns.some((column) => column.name === "terminal_at")) {
+          sql.exec("ALTER TABLE carrier_emails ADD COLUMN terminal_at INTEGER");
+          // Historical settlement time is unknown. Preserve a full window from migration.
+          sql.exec(
+            "UPDATE carrier_emails SET terminal_at=? WHERE status IN ('provider_accepted','outcome_unknown','rejected','refused','expired','superseded')",
+            options.now(),
+          );
+        }
+        sql.exec(
+          "CREATE INDEX IF NOT EXISTS carrier_emails_terminal ON carrier_emails(terminal_at,id) WHERE status IN ('provider_accepted','outcome_unknown','rejected','refused','expired','superseded')",
+        );
+        sql.exec(
           "CREATE TABLE IF NOT EXISTS carrier_messages (id TEXT PRIMARY KEY,email_id TEXT NOT NULL REFERENCES carrier_emails(id),position INTEGER NOT NULL,recipient TEXT NOT NULL,recipient_key TEXT NOT NULL,roles TEXT NOT NULL,UNIQUE(email_id,recipient),UNIQUE(email_id,position)) STRICT",
         );
         sql.exec(
@@ -419,13 +435,14 @@ export function openOwner(options: Options) {
                 // Its unused job identity only satisfies the row's key.
                 const jobId = ids.work.generate();
                 sql.exec(
-                  "INSERT INTO carrier_emails (id,content,fingerprint,status,job_id,accepted_at) VALUES (?,?,?,?,?,?)",
+                  "INSERT INTO carrier_emails (id,content,fingerprint,status,job_id,accepted_at,terminal_at) VALUES (?,?,?,?,?,?,?)",
                   submission.id,
                   capped ? null : content,
                   fingerprint,
                   capped ? "refused" : "queued",
                   jobId,
                   acceptedAt,
+                  capped ? acceptedAt : null,
                 );
                 let position = 0;
                 for (const [recipient, roles] of recipients) {
@@ -513,12 +530,52 @@ export function openOwner(options: Options) {
     const last = rows.at(-1);
     repairCursor = rows.length === 64 && last !== undefined ? last.id : "";
   });
+  const prune = sync(() => {
+    options.storage.transactionSync(() => {
+      const expired = sql
+        .exec(
+          "SELECT id FROM carrier_emails WHERE status IN ('provider_accepted','outcome_unknown','rejected','refused','expired','superseded') AND terminal_at<? ORDER BY terminal_at,id LIMIT 64",
+          options.now() - carrierPolicy.terminalRetentionMs,
+        )
+        .toArray()
+        .map(
+          (row) =>
+            Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(row)
+              .id,
+        );
+      if (expired.length === 0) return;
+      const placeholders = expired.map(() => "?").join(",");
+      sql.exec(
+        `DELETE FROM carrier_messages WHERE email_id IN (${placeholders})`,
+        ...expired,
+      );
+      sql.exec(
+        `DELETE FROM carrier_emails WHERE id IN (${placeholders})`,
+        ...expired,
+      );
+    });
+  });
+  const nextRetentionAt = sync(() => {
+    const row = sql
+      .exec(
+        "SELECT terminal_at FROM carrier_emails WHERE status IN ('provider_accepted','outcome_unknown','rejected','refused','expired','superseded') AND terminal_at IS NOT NULL ORDER BY terminal_at,id LIMIT 1",
+      )
+      .toArray()[0];
+    return row === undefined
+      ? null
+      : Schema.decodeUnknownSync(Schema.Struct({ terminal_at: Schema.Number }))(
+          row,
+        ).terminal_at +
+          carrierPolicy.terminalRetentionMs +
+          1;
+  });
   const tick = Effect.suspend(() => {
     if (ticking) return Effect.void;
     ticking = true;
     return watchdog.tick().pipe(
       Effect.mapError(unavailable),
       Effect.andThen(repair),
+      Effect.andThen(prune),
       Effect.asVoid,
       Effect.ensuring(
         Effect.sync(() => {
@@ -531,6 +588,7 @@ export function openOwner(options: Options) {
     initialize,
     send,
     tick,
+    nextRetentionAt,
     get: (id: string) => sync(() => receipt(id)),
     hasPendingWork: Effect.gen(function* () {
       const domainPending = yield* sync(

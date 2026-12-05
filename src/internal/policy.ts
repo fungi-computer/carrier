@@ -13,9 +13,11 @@
  * provider invocations have been rejected; then the Email is `rejected`.
  */
 export const carrierPolicy = {
+  terminalRetentionMs: 30 * 24 * 60 * 60 * 1000,
   recipientCap: { messages: 5, windowMs: 60 * 60 * 1000 },
   retry: { maxAttempts: 6, baseDelayMs: 30_000, maxDelayMs: 15 * 60 * 1000 },
 } as const satisfies Readonly<{
+  terminalRetentionMs: number;
   recipientCap: Readonly<{ messages: number; windowMs: number }>;
   retry: Readonly<{
     maxAttempts: number;

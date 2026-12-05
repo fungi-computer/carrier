@@ -83,7 +83,9 @@ it("uses a supplied transport with native persistence and alarms without an emai
       headers: email.headers,
     },
   ]);
-  expect((await owner.inspect()).alarm).toBeNull();
+  expect((await owner.inspect()).alarm).toBeGreaterThan(
+    Date.now() + 29 * 24 * 60 * 60 * 1000,
+  );
 });
 
 it("accepts once, keeps recipient identities across instance eviction, and drains through its native alarm", async () => {
@@ -133,7 +135,7 @@ it("accepts once, keeps recipient identities across instance eviction, and drain
       text: submission.text,
     },
   ]);
-  expect(observed.alarm).toBeNull();
+  expect(observed.alarm).toBeGreaterThan(Date.now() + 29 * 24 * 60 * 60 * 1000);
 
   await evictDurableObject(owner);
   await owner.drain();
@@ -203,7 +205,9 @@ it("recovers an instance terminated during provider I/O without a second invocat
   await owner.drain();
   expect((await owner.get(email.id)).status).toBe("outcome_unknown");
   expect((await owner.inspect()).calls).toHaveLength(1);
-  expect((await owner.inspect()).alarm).toBeNull();
+  expect((await owner.inspect()).alarm).toBeGreaterThan(
+    Date.now() + 29 * 24 * 60 * 60 * 1000,
+  );
 });
 
 it("does not acknowledge or retain a submission when its durable wake cannot commit", async () => {
