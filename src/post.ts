@@ -23,6 +23,7 @@ import type {
   WatchdogExecutionDecision,
   WatchdogTransactionalProjection,
 } from "@fungi.computer/watchdog";
+import { pruneSettledJobs } from "@fungi.computer/watchdog";
 
 import {
   maxDeliveryAttempts,
@@ -271,12 +272,36 @@ export function definePostRoute<A, E, D = E, AI = A, EI = E, DI = EI>(
 }
 
 const StoredRow = Schema.Struct({ key: Schema.String, value: Schema.String });
-const openPostStore = (owner: WatchdogSqliteOwner) => {
+/** Retain duplicate-delivery evidence beyond the longest supported route deadline. */
+export const POST_RECEIPT_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
+
+const openPostStore = (owner: WatchdogSqliteOwner, now: () => number) => {
   const sql = owner.sql;
   owner.transactionSync(() => {
     sql.exec(
       "CREATE TABLE IF NOT EXISTS carrier_post_rows (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS carrier_post_schema (version INTEGER PRIMARY KEY) STRICT",
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS carrier_post_delivered (key TEXT PRIMARY KEY, delivered_at INTEGER NOT NULL) STRICT",
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS carrier_post_cleanup (singleton INTEGER PRIMARY KEY CHECK(singleton=1), due INTEGER NOT NULL) STRICT",
+    );
+    sql.exec(
+      "CREATE INDEX IF NOT EXISTS carrier_post_delivered_time ON carrier_post_delivered(delivered_at,key)",
+    );
+    sql.exec(
+      "CREATE INDEX IF NOT EXISTS carrier_post_head_value ON carrier_post_rows(value,key) WHERE key>='post-head:' AND key<'post-head;'",
+    );
+    if (
+      sql
+        .exec("SELECT version FROM carrier_post_schema WHERE version=1")
+        .toArray().length > 0
+    )
+      return;
     // Rows written before the Watchdog scheduler carry nextAttemptAt or nextKey;
     // Fungi 0.15.0 resets that store by refusing it, never loading or rewriting it.
     const preScheduler = sql
@@ -289,6 +314,15 @@ const openPostStore = (owner: WatchdogSqliteOwner) => {
         "pre-scheduler Post store is not loaded; preserve it and authorize a reset through its owning host",
         "pre-scheduler-store",
       );
+    // The old rows have no completion time. Start their full retry window now,
+    // preserving every original row, including delivered payload bytes.
+    sql.exec(
+      `INSERT OR IGNORE INTO carrier_post_delivered(key,delivered_at)
+      SELECT key,? FROM carrier_post_rows WHERE key>='post:' AND key<'post;'
+      AND json_extract(value,'$.state')='delivered'`,
+      now(),
+    );
+    sql.exec("INSERT INTO carrier_post_schema(version) VALUES(1)");
   });
   return {
     commit: <A>(mutation: () => A) => owner.transactionSync(mutation),
@@ -300,12 +334,77 @@ const openPostStore = (owner: WatchdogSqliteOwner) => {
         ? undefined
         : Schema.decodeUnknownSync(StoredRow)(row).value;
     },
-    put: (key: string, value: string): void => {
+    put: (key: string, value: string, deliveredAt?: number): void => {
       sql.exec(
         "INSERT INTO carrier_post_rows VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         key,
         value,
       );
+      if (deliveredAt !== undefined)
+        sql.exec(
+          "INSERT OR IGNORE INTO carrier_post_delivered(key,delivered_at) VALUES(?,?)",
+          key,
+          deliveredAt,
+        );
+    },
+    pruneDelivered: () =>
+      owner.transactionSync(() => {
+        const expired = sql
+          .exec(
+            `SELECT delivered.key FROM carrier_post_delivered AS delivered
+        WHERE delivered.delivered_at<=? AND NOT EXISTS (
+          SELECT 1 FROM carrier_post_rows AS head WHERE head.key>='post-head:' AND head.key<'post-head;'
+          AND head.value=substr(delivered.key,6)
+        ) ORDER BY delivered.delivered_at,delivered.key LIMIT 500`,
+            now() - POST_RECEIPT_RETENTION_MS,
+          )
+          .toArray();
+        for (const { key } of Schema.decodeUnknownSync(
+          Schema.Array(Schema.Struct({ key: Schema.String })),
+        )(expired)) {
+          sql.exec(
+            "DELETE FROM carrier_post_rows WHERE key=? AND json_extract(value,'$.state')='delivered'",
+            key,
+          );
+          sql.exec("DELETE FROM carrier_post_delivered WHERE key=?", key);
+        }
+        return expired.length;
+      }),
+    nextCleanup: (): number | null => {
+      const row = sql
+        .exec("SELECT due FROM carrier_post_cleanup WHERE singleton=1")
+        .toArray()[0];
+      return row === undefined
+        ? null
+        : Schema.decodeUnknownSync(Schema.Struct({ due: Schema.Number }))(row)
+            .due;
+    },
+    cleanupPending: (more: boolean) => {
+      const next = more
+        ? now()
+        : (() => {
+            const row = sql
+              .exec(
+                `SELECT delivered.delivered_at FROM carrier_post_delivered AS delivered
+          WHERE NOT EXISTS (SELECT 1 FROM carrier_post_rows AS head
+            WHERE head.key>='post-head:' AND head.key<'post-head;'
+            AND head.value=substr(delivered.key,6))
+          ORDER BY delivered.delivered_at,delivered.key LIMIT 1`,
+              )
+              .toArray()[0];
+            return row === undefined
+              ? null
+              : Schema.decodeUnknownSync(
+                  Schema.Struct({ delivered_at: Schema.Number }),
+                )(row).delivered_at + POST_RECEIPT_RETENTION_MS;
+          })();
+      if (next !== null)
+        sql.exec(
+          "INSERT INTO carrier_post_cleanup VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET due=excluded.due",
+          next,
+        );
+      else sql.exec("DELETE FROM carrier_post_cleanup WHERE singleton=1");
+      return next;
     },
     list: (limit: number, afterKey = "") =>
       Schema.decodeUnknownSync(Schema.Array(StoredRow))(
@@ -367,6 +466,10 @@ export type PostRuntime<R extends Record<string, PostRegistryRoute>> =
     retry: (key: string) => Promise<void>;
     /** Inspect one producer-local row or receipt. */
     read: (key: string) => PostRow | undefined;
+    /** Bounded alarm sweep; preserves pending work, dead letters and each address head. */
+    pruneDelivered: () => Promise<void>;
+    /** Persisted retention deadline/continuation included in ordinary host wake repair. */
+    nextCleanup: () => number | null;
   }>;
 
 /** Decode at both persisted and DO boundaries with the route's Effect Schema. */
@@ -379,7 +482,7 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
     scheduleWake: (at: number) => Promise<void>;
   }>,
 ): PostRuntime<R> {
-  const store = openPostStore(options.owner);
+  const store = openPostStore(options.owner, options.now);
   const rowKey = (key: string) => `post:${key}`;
   const headKey = (kind: string, queue: string) =>
     `post-head:${JSON.stringify([kind, queue])}`;
@@ -390,7 +493,11 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
       : Schema.decodeUnknownSync(PostRowSchema)(raw);
   };
   const putRow = (key: string, row: PostRow) => {
-    store.put(rowKey(key), Schema.encodeSync(PostRowSchema)(row));
+    store.put(
+      rowKey(key),
+      Schema.encodeSync(PostRowSchema)(row),
+      row.state === "delivered" ? options.now() : undefined,
+    );
   };
   const routeFor = (envelope: PostEnvelope) => {
     const route = options.routes[envelope.kind];
@@ -659,6 +766,20 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
     releaseNow,
     deadLetters,
     read: readRow,
+    nextCleanup: store.nextCleanup,
+    pruneDelivered: async () => {
+      const deleted = store.pruneDelivered();
+      // Post's only settled-result consumer is its transactional projection,
+      // already committed before Watchdog marks a delivery settled. No Session
+      // consumer reads the post lane; never prune another lane's cursor here.
+      const jobs = pruneSettledJobs(options.owner, {
+        lane: "post",
+        throughSequence: Number.MAX_SAFE_INTEGER,
+      });
+      const more = deleted === 500 || jobs === 500;
+      const due = store.cleanupPending(more);
+      if (due !== null) await options.scheduleWake(due);
+    },
   });
 }
 

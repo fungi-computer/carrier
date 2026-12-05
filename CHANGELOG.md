@@ -1,5 +1,16 @@
 # @fungi.computer/carrier
 
+## 0.2.10
+
+### Patch Changes
+
+- Changes since 0.2.9:
+
+  - fix(hub): bound team renewal and receipt history
+
+- Updated dependencies
+  - @fungi.computer/watchdog@0.1.8
+
 ## 0.2.9
 
 ### Patch Changes

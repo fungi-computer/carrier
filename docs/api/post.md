@@ -218,6 +218,8 @@ type PostRuntime<R> = Readonly<{
     | undefined;
   retry: (key) => Promise<void>;
   read: (key) => PostRow | undefined;
+  pruneDelivered: () => Promise<void>;
+  nextCleanup: () => number | null;
 }>;
 ```
 
@@ -324,6 +326,16 @@ const PostRowSchema: fromJsonString<
 ```
 
 Persisted Post row parser.
+
+---
+
+### POST\_RECEIPT\_RETENTION\_MS
+
+```ts
+const POST_RECEIPT_RETENTION_MS: number;
+```
+
+Retain duplicate-delivery evidence beyond the longest supported route deadline.
 
 ## Functions
 

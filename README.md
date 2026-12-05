@@ -308,6 +308,22 @@ dead-letter envelope, its reason and its attempt count. `deadLetters` returns
 `letters` and `nextCursor`, including a continuation through pages that contain
 only receipts.
 
+Owner-local Post hosts call `pruneDelivered()` from their alarm drain. It
+deletes up to 500 delivered receipts older than seven days, retaining pending
+deliveries, dead letters and each address's latest receipt. Seven days is the
+longest supported route deadline; repeated `send` keys are deduplicated within
+that retention window. Domain owners must keep their own longer-lived mutation
+replay receipts. Existing delivered rows have no timestamp, so opening the
+upgraded store starts their full window without changing their stored bytes. The
+old store probe runs once, guarded by a durable schema marker.
+
+Include `nextCleanup()` in the host's ordinary wake calculation so receipt
+expiry and cleanup continuations survive alarm repair.
+
+Post also prunes settled Watchdog jobs in its own `post` lane: its transactional
+delivery projection has already consumed those results. Other lanes and their
+consumer cursors are untouched. A full cleanup batch arms another wake.
+
 ## Post transactions on D1 and PostgreSQL
 
 `@fungi.computer/carrier/post-d1` and `/post-postgres` bind the ordinary Post

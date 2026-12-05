@@ -10,6 +10,7 @@ import {
   admitPost,
   createPost,
   definePostRoute,
+  POST_RECEIPT_RETENTION_MS,
 } from "../src/post.js";
 import type { PostEnvelope, PostRegistryRoute } from "../src/post.js";
 import { openSqlPost } from "../src/internal/post-sql.js";
@@ -83,6 +84,93 @@ async function openPost<R extends Record<string, PostRegistryRoute>>(
 
 const address = Schema.Struct({ teamId: Schema.String });
 const event = Schema.Struct({ text: Schema.String });
+
+it("marks the old-store probe once and retains live work, dead letters, recent receipts and heads", async () => {
+  const owner = sqliteOwner();
+  owner.sql.exec(
+    "CREATE TABLE carrier_post_rows (key TEXT PRIMARY KEY,value TEXT NOT NULL)",
+  );
+  owner.sql.exec(
+    "INSERT INTO carrier_post_rows VALUES(?,?)",
+    "post:old-delivered",
+    '{ "state": "delivered" }',
+  );
+  owner.sql.exec(
+    "INSERT INTO carrier_post_rows VALUES(?,?)",
+    "post:dead-letter",
+    JSON.stringify({
+      state: "dead",
+      envelope: {
+        key: "dead-letter",
+        kind: "fact",
+        address: { teamId: "team-c" },
+        event: { text: "failed" },
+      },
+      attempts: 20,
+      reason: "exhausted",
+    }),
+  );
+  let now = 100;
+  const options = {
+    owner,
+    now: () => now,
+    scheduleWake: () => Promise.resolve(),
+    routes: {
+      fact: definePostRoute({
+        addressKind: "team",
+        address,
+        event,
+        name: ({ teamId }) => teamId,
+        namespace: {
+          getByName: () => ({
+            deliver: () => Promise.resolve("accepted" as const),
+          }),
+        },
+      }),
+    },
+  };
+  const post = await openPost(options);
+  expect(
+    owner.sql
+      .exec(
+        "SELECT value FROM carrier_post_rows WHERE key='post:old-delivered'",
+      )
+      .toArray(),
+  ).toEqual([{ value: '{ "state": "delivered" }' }]);
+  const probe = vi.spyOn(owner.sql, "exec");
+  await openPost(options);
+  expect(probe.mock.calls.some(([sql]) => sql.includes("nextAttemptAt"))).toBe(
+    false,
+  );
+  probe.mockRestore();
+  post.send({
+    key: "head",
+    kind: "fact",
+    address: { teamId: "team-a" },
+    event: { text: "kept" },
+  });
+  await post.tick();
+  post.send({
+    key: "pending",
+    kind: "fact",
+    address: { teamId: "team-b" },
+    event: { text: "pending" },
+  });
+  await post.pruneDelivered();
+  expect(post.read("old-delivered")).toEqual({ state: "delivered" });
+  now += POST_RECEIPT_RETENTION_MS + 1;
+  await post.pruneDelivered();
+  expect(post.read("old-delivered")).toBeUndefined();
+  expect(post.latest("fact", { teamId: "team-a" })?.row).toMatchObject({
+    state: "delivered",
+  });
+  expect(post.read("pending")).toMatchObject({ state: "pending" });
+  expect(post.read("dead-letter")).toMatchObject({
+    state: "dead",
+    reason: "exhausted",
+  });
+  expect(post.jobs()).toHaveLength(1);
+});
 
 it("turns an undecodable receiver reply into unavailable evidence with its cause", async () => {
   const route = definePostRoute({

@@ -1,6 +1,6 @@
 {
   "name": "@fungi.computer/carrier",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "author": "Levi <levi@technomancy.dev>",
   "description": "Durable email submission and recipient delivery tracking",
   "type": "module",
@@ -52,7 +52,7 @@
     "@cloudflare/workers-types": "5.20260828.1",
     "@fungi.computer/almanac": "0.2.1",
     "@fungi.computer/cairn": "0.1.1",
-    "@fungi.computer/watchdog": "0.1.7",
+    "@fungi.computer/watchdog": "0.1.8",
     "effect": "4.0.2",
     "pg": "8.23.0",
     "@types/pg": "8.23.1"
