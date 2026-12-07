@@ -5,7 +5,12 @@ import {
   createD1Watchdog,
   watchdogD1Schema,
 } from "@fungi.computer/watchdog/d1";
-import { createD1Post, postD1Schema, purgeD1Post } from "../src/post-d1.js";
+import {
+  createD1Post,
+  postD1Schema,
+  purgeD1Post,
+  purgeD1SettledPost,
+} from "../src/post-d1.js";
 import { definePostRoute } from "../src/post.js";
 import { sqlPostLaws } from "./sql-post-laws.fixture.js";
 
@@ -164,4 +169,113 @@ it("admits a conditionally generated ledger event and its job in the producer's 
   expect(await f.counts()).toEqual([0, 1, 1]);
   await f.watchdog.tick();
   expect(f.deliveries).toEqual(["conditional"]);
+});
+
+it("purges bounded terminal D1 receipts and settled jobs while live and shared job references survive", async () => {
+  await open();
+  const db = env.POST_DB;
+  for (const [id, state, postState] of [
+    ["old1", "settled", "delivered"],
+    ["old2", "settled", "dead"],
+    ["queued", "queued", "delivered"],
+    ["running", "running", "delivered"],
+    ["completing", "completing", "delivered"],
+    ["pending", "settled", "pending"],
+    ["shared", "settled", "delivered"],
+  ]) {
+    await db
+      .prepare(
+        `INSERT INTO watchdog_jobs(job_id,queue_name,lane,priority,payload_json,state,outcome,claim_token,lease_until)
+      VALUES(?,?,'post',0,'{}',?,?,?,?)`,
+      )
+      .bind(
+        id,
+        id,
+        state,
+        state === "settled" || state === "completing" ? "completed" : null,
+        state === "running" || state === "completing" ? "claim" : null,
+        state === "running" ? 1000 : null,
+      )
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO carrier_post_rows(post_key,envelope_json,queue_name,job_id,state,settled_at) VALUES(?,'{}',?,?,?,1)",
+      )
+      .bind(id, id, id, postState)
+      .run();
+  }
+  await db
+    .prepare(
+      "INSERT INTO carrier_post_rows(post_key,envelope_json,queue_name,job_id,state,settled_at) VALUES('shared-other','{}','shared','shared','delivered',1)",
+    )
+    .run();
+  const statements = () =>
+    purgeD1SettledPost(
+      { text: "SELECT post_key FROM carrier_post_rows", values: [] },
+      1,
+    ).map((s) => db.prepare(s.text).bind(...s.values));
+  await db.prepare("INSERT INTO producer_facts(id) VALUES(99)").run();
+  await expect(
+    db.batch([
+      ...statements(),
+      db.prepare("INSERT INTO producer_facts(id) VALUES(99)"),
+    ]),
+  ).rejects.toThrow();
+  expect(
+    await db.prepare("SELECT COUNT(*) AS n FROM carrier_post_rows").first("n"),
+  ).toBe(8);
+  for (const remaining of [7, 6, 6]) {
+    await db.batch(statements());
+    expect(
+      await db
+        .prepare("SELECT COUNT(*) AS n FROM carrier_post_rows")
+        .first("n"),
+    ).toBe(remaining);
+    expect(
+      await db.prepare("SELECT COUNT(*) AS n FROM watchdog_jobs").first("n"),
+    ).toBe(remaining - 1);
+  }
+  for (const id of [
+    "queued",
+    "running",
+    "completing",
+    "pending",
+    "shared",
+    "shared-other",
+  ])
+    expect(
+      await db
+        .prepare("SELECT post_key FROM carrier_post_rows WHERE post_key=?")
+        .bind(id)
+        .first(),
+    ).not.toBeNull();
+  expect(() =>
+    purgeD1SettledPost(
+      { text: "SELECT post_key FROM carrier_post_rows", values: [] },
+      0,
+    ),
+  ).toThrow(RangeError);
+});
+
+it("uses a bounded default page when a D1 host retires settled receipts", async () => {
+  await open();
+  const db = env.POST_DB;
+  await db.exec(
+    `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO watchdog_jobs(job_id,queue_name,lane,priority,payload_json,state,outcome) SELECT printf('default:%04d',i),'default','post',0,'{}','settled','completed' FROM n;`,
+  );
+  await db.exec(
+    `INSERT INTO carrier_post_rows(post_key,envelope_json,queue_name,job_id,state,settled_at) SELECT job_id,'{}','default',job_id,'delivered',1 FROM watchdog_jobs;`,
+  );
+  await db.batch(
+    purgeD1SettledPost({
+      text: "SELECT post_key FROM carrier_post_rows",
+      values: [],
+    }).map((s) => db.prepare(s.text).bind(...s.values)),
+  );
+  expect(
+    await db.prepare("SELECT COUNT(*) AS n FROM carrier_post_rows").first("n"),
+  ).toBe(1);
+  expect(
+    await db.prepare("SELECT COUNT(*) AS n FROM watchdog_jobs").first("n"),
+  ).toBe(1);
 });

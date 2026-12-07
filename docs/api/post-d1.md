@@ -172,3 +172,34 @@ not job state.
 
 readonly `Readonly`\<\{ `text`: `string`; `values`: readonly (`string` \|
 `number` \| `null`)[]; \}\>[]
+
+---
+
+### purgeD1SettledPost()
+
+```ts
+function purgeD1SettledPost(
+  source,
+  limit?,
+): readonly Readonly<{
+  text: string;
+  values: readonly (string | number | null)[];
+}>[];
+```
+
+Retire terminal envelopes and only their settled jobs in one native batch. The
+producer SELECT yields post_key from retired facts, independently of job state.
+It must close replay and receipt reads before applying this purge. Pending
+envelopes, live jobs and shared job references always survive.
+
+#### Parameters
+
+| Parameter | Type                                                | Default value |
+| --------- | --------------------------------------------------- | ------------- |
+| `source`  | [`D1PostErasureStatement`](#d1posterasurestatement) | `undefined`   |
+| `limit`   | `number`                                            | `1_000`       |
+
+#### Returns
+
+readonly `Readonly`\<\{ `text`: `string`; `values`: readonly (`string` \|
+`number` \| `null`)[]; \}\>[]

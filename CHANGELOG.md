@@ -1,5 +1,19 @@
 # @fungi.computer/carrier
 
+## 0.3.0
+
+### Minor Changes
+
+- Changes since 0.2.11:
+
+  - feat(carrier): default settled d1 collection to bounded pages
+  - feat(billing): preserve daily totals when retiring old settled turns
+
+### Patch Changes
+
+- Updated dependencies
+  - @fungi.computer/watchdog@0.2.0
+
 ## 0.2.11
 
 ### Patch Changes

@@ -4,6 +4,7 @@ import type {
 } from "@cloudflare/workers-types";
 import {
   purgeD1Queues,
+  purgeD1SettledJobs,
   prepareD1Admission,
   type D1Watchdog,
 } from "@fungi.computer/watchdog/d1";
@@ -38,7 +39,10 @@ export type D1Post = SqlPostRuntime &
     sendFromSelect: (source: D1PostSource) => readonly D1PreparedStatement[];
   }>;
 /** Carrier-owned D1 schema, applied by the deployment migration owner. */
-export const postD1Schema: readonly string[] = postSchema(false);
+export const postD1Schema: readonly string[] = [
+  ...postSchema(false),
+  "CREATE INDEX IF NOT EXISTS idx_post_job ON carrier_post_rows(job_id)",
+];
 
 /** Bind the Post registry to D1; route deadlines are rejected with PostError. */
 export function createD1Post<R extends Record<string, PostRegistryRoute>>(
@@ -105,6 +109,39 @@ export function purgeD1Post(
     {
       text: `DELETE FROM carrier_post_rows WHERE queue_name IN (SELECT queue_name FROM (${source.text}) AS erasure)`,
       values: source.values,
+    },
+  ];
+}
+
+/** Retire terminal envelopes and only their settled jobs in one native batch.
+ * The producer SELECT yields post_key from retired facts, independently of job
+ * state. It must close replay and receipt reads before applying this purge.
+ * Pending envelopes, live jobs and shared job references always survive.
+ */
+export function purgeD1SettledPost(
+  source: D1PostErasureStatement,
+  limit = 1_000,
+): readonly D1PostErasureStatement[] {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+    throw new RangeError("Settled Post purge limit must be between 1 and 1000");
+  const selected = `SELECT p.post_key FROM carrier_post_rows p
+    JOIN (${source.text}) AS retired ON retired.post_key=p.post_key
+    WHERE p.state IN ('delivered','dead') AND p.settled_at IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM watchdog_jobs j WHERE j.job_id=p.job_id AND j.state<>'settled')
+      AND NOT EXISTS(SELECT 1 FROM carrier_post_rows other WHERE other.job_id=p.job_id AND other.post_key<>p.post_key)
+    ORDER BY p.sequence LIMIT ?${String(source.values.length + 1)}`;
+  const values = [...source.values, limit];
+  return [
+    ...purgeD1SettledJobs(
+      {
+        text: `SELECT p.job_id FROM carrier_post_rows p WHERE p.post_key IN (${selected})`,
+        values,
+      },
+      limit,
+    ),
+    {
+      text: `DELETE FROM carrier_post_rows WHERE post_key IN (${selected})`,
+      values,
     },
   ];
 }
