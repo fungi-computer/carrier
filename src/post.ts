@@ -32,6 +32,8 @@ import {
 
 const Key = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256));
 const JobPayload = Schema.Struct({ postKey: Key });
+/** Pending rows `deferPending` reads per page. */
+const deferScanLimit = 512;
 const PageLimit = Schema.Int.check(
   Schema.isGreaterThanOrEqualTo(1),
   Schema.isLessThanOrEqualTo(64),
@@ -406,6 +408,18 @@ const openPostStore = (owner: WatchdogSqliteOwner, now: () => number) => {
       else sql.exec("DELETE FROM carrier_post_cleanup WHERE singleton=1");
       return next;
     },
+    /** Pending rows of these route kinds, by key, one page after `afterKey`. */
+    listPending: (kinds: readonly string[], limit: number, afterKey = "") =>
+      Schema.decodeUnknownSync(Schema.Array(StoredRow))(
+        sql
+          .exec(
+            `SELECT key,value FROM carrier_post_rows WHERE key LIKE 'post:%' AND key>? AND json_extract(value,'$.state')='pending' AND json_extract(value,'$.envelope.kind') IN (SELECT value FROM json_each(?)) ORDER BY key LIMIT ?`,
+            afterKey,
+            JSON.stringify(kinds),
+            limit,
+          )
+          .toArray(),
+      ),
     list: (limit: number, afterKey = "") =>
       Schema.decodeUnknownSync(Schema.Array(StoredRow))(
         sql
@@ -430,6 +444,8 @@ export type PostRuntime<R extends Record<string, PostRegistryRoute>> =
         address: Schema.Schema.Type<R[K]["address"]>;
         event: Schema.Schema.Type<R[K]["event"]>;
       }>,
+      /** Higher delivers first among due jobs; the default is 0. */
+      options?: Readonly<{ priority?: number }>,
     ) => void;
     /** Resolve the retained route deadline or ordinary attempt ceiling. */
     retryPolicy: (job: WatchdogRunningJob) => Promise<WatchdogRetryPolicy>;
@@ -439,6 +455,17 @@ export type PostRuntime<R extends Record<string, PostRegistryRoute>> =
       attempt: WatchdogAttempt | undefined,
       signal?: AbortSignal,
     ) => Promise<WatchdogExecutionDecision>;
+    /**
+     * Hold the pending deliveries of these route kinds that are due now until
+     * `until`, without charging an attempt; returns what was held. Reads only
+     * pending rows of those kinds.
+     */
+    deferPending: (
+      kinds: readonly string[],
+      until: number,
+    ) => readonly string[];
+    /** Make held deliveries due now; each keeps its charged attempt count. */
+    expedite: (jobIds: readonly string[]) => void;
     /** Expedite queued deliveries without resetting their charged attempt count. */
     releaseNow: (
       limit?: number,
@@ -508,19 +535,22 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
     const route = routeFor(envelope);
     return JSON.stringify([route.addressKind, route.nameOf(envelope)]);
   };
-  const enqueueJob = (row: Extract<PostRow, { state: "pending" }>) => {
+  const enqueueJob = (
+    row: Extract<PostRow, { state: "pending" }>,
+    priority = 0,
+  ) => {
     putRow(row.envelope.key, row);
     options.transactional.enqueueAcceptedJob({
       jobId: row.jobId,
       queue: queueOf(row.envelope),
       lane: "post",
-      priority: 0,
+      priority,
       payload: { postKey: row.envelope.key },
       state: "queued",
     });
   };
 
-  const send: PostRuntime<R>["send"] = (input) => {
+  const send: PostRuntime<R>["send"] = (input, sendOptions) => {
     const incoming = Schema.decodeUnknownSync(PostEnvelopeSchema)(input);
     const route = routeFor(incoming);
     const envelope = route.encodeEnvelope(incoming);
@@ -544,7 +574,7 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
       route.deadlineMs === undefined
         ? baseRow
         : { ...baseRow, deadlineAt: admittedAt + route.deadlineMs };
-    enqueueJob(row);
+    enqueueJob(row, sendOptions?.priority ?? 0);
     store.put(headKey(envelope.kind, queue), envelope.key);
   };
 
@@ -694,6 +724,36 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
     });
   };
 
+  const deferPending: PostRuntime<R>["deferPending"] = (kinds, until) => {
+    const now = options.now();
+    return store.commit(() => {
+      const held: string[] = [];
+      for (let after = ""; ;) {
+        const page = store.listPending(kinds, deferScanLimit, after);
+        for (const stored of page) {
+          const row = Schema.decodeUnknownSync(PostRowSchema)(stored.value);
+          if (
+            row.state === "pending" &&
+            options.transactional.deferQueuedJob(row.jobId, now, until)
+          )
+            held.push(row.jobId);
+        }
+        const last = page.at(-1);
+        if (last === undefined || page.length < deferScanLimit) break;
+        after = last.key;
+      }
+      return held;
+    });
+  };
+
+  const expedite: PostRuntime<R>["expedite"] = (jobIds) => {
+    const now = options.now();
+    store.commit(() => {
+      for (const jobId of jobIds)
+        options.transactional.expediteQueuedJob(jobId, now);
+    });
+  };
+
   const retry: PostRuntime<R>["retry"] = async (input) => {
     const key = Schema.decodeUnknownSync(Key)(input);
     store.commit(() => {
@@ -761,6 +821,8 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
     send,
     latest,
     retry,
+    deferPending,
+    expedite,
     execute,
     retryPolicy,
     releaseNow,

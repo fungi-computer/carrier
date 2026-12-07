@@ -1,5 +1,19 @@
 # @fungi.computer/carrier
 
+## 0.2.11
+
+### Patch Changes
+
+- Changes since 0.2.10:
+
+  - fix(hub): hold App deliveries by pending kind, not the first 512 Post rows
+  - fix(hub): defer held App deliveries through Watchdog and Post, not
+    Watchdog's table
+  - perf(hub): deliver the shell and inbox projections before the other Apps
+
+- Updated dependencies
+  - @fungi.computer/watchdog@0.1.9
+
 ## 0.2.10
 
 ### Patch Changes

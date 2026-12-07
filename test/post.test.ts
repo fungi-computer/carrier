@@ -274,6 +274,110 @@ it("encodes domain values for delivery and decodes receipt callbacks with the ma
   expect(post.latest("fact", { teamId: 42 })?.key).toBe("encoded-fact");
 });
 
+it("delivers a higher-priority post before an earlier one with the default priority", async () => {
+  const owner = sqliteOwner();
+  const delivered: string[] = [];
+  const receipts = new Set<string>();
+  const post = await openPost({
+    owner,
+    routes: {
+      fact: definePostRoute({
+        addressKind: "team",
+        address,
+        event,
+        // One queue per key: priority orders jobs across queues, not within one.
+        name: (to) => to.teamId,
+        namespace: {
+          getByName: () => ({
+            deliver: (envelope: PostEnvelope) => {
+              delivered.push(envelope.key);
+              return Promise.resolve(
+                admitPost({
+                  key: envelope.key,
+                  event: envelope.event,
+                  schema: event,
+                  hasReceipt: (key) => receipts.has(key),
+                  putReceipt: (key) => {
+                    receipts.add(key);
+                  },
+                  apply: () => "accepted",
+                }),
+              );
+            },
+          }),
+        },
+      }),
+    },
+    now: () => 1_000,
+    scheduleWake: () => Promise.resolve(),
+  });
+  owner.transactionSync(() => {
+    post.send({
+      key: "ordinary",
+      kind: "fact",
+      address: { teamId: "a" },
+      event: { text: "first" },
+    });
+    post.send(
+      {
+        key: "urgent",
+        kind: "fact",
+        address: { teamId: "b" },
+        event: { text: "second" },
+      },
+      { priority: 10 },
+    );
+  });
+  await post.tick();
+  await post.tick();
+  expect(delivered).toEqual(["urgent", "ordinary"]);
+});
+
+it("holds a pending job of the requested kind behind more than 512 earlier rows of other kinds, and expedites it back", async () => {
+  const owner = sqliteOwner();
+  const route = (kind: string) =>
+    definePostRoute({
+      addressKind: "team",
+      address,
+      event,
+      name: (to) => `${kind}:${to.teamId}`,
+      namespace: {
+        getByName: () => ({
+          deliver: () => Promise.reject(new Error("not delivered")),
+        }),
+      },
+    });
+  const post = await openPost({
+    owner,
+    routes: { fact: route("fact"), late: route("late") },
+    now: () => 1_000,
+    scheduleWake: () => Promise.resolve(),
+  });
+  owner.transactionSync(() => {
+    // Every one of these sorts before the late job's key.
+    for (let index = 0; index < 600; index += 1)
+      post.send({
+        key: `agent-${String(index).padStart(4, "0")}`,
+        kind: "fact",
+        address: { teamId: `t${String(index)}` },
+        event: { text: "earlier" },
+      });
+    post.send({
+      key: "app-late",
+      kind: "late",
+      address: { teamId: "z" },
+      event: { text: "late" },
+    });
+  });
+  const held = post.deferPending(["late"], 9_000);
+  expect(held).toHaveLength(1);
+  // Held jobs are not due; a second pass holds nothing new.
+  expect(post.deferPending(["late"], 9_000)).toEqual([]);
+  expect(post.deferPending(["nothing"], 9_000)).toEqual([]);
+  post.expedite(held);
+  expect(post.deferPending(["late"], 9_000)).toHaveLength(1);
+});
+
 it("commits an addressed Watchdog job and keeps its receipt through replay", async () => {
   const owner = sqliteOwner();
   const received: string[] = [];

@@ -191,9 +191,11 @@ Runtime operations that preserve the route's schema evidence.
 
 ```ts
 type PostRuntime<R> = Readonly<{
-  send: <K>(input) => void;
+  send: <K>(input, options?) => void;
   retryPolicy: (job) => Promise<WatchdogRetryPolicy>;
   execute: (job, attempt, signal?) => Promise<WatchdogExecutionDecision>;
+  deferPending: (kinds, until) => readonly string[];
+  expedite: (jobIds) => void;
   releaseNow: (limit?, afterKey?) => Promise<string | undefined>;
   deadLetters: (
     limit?,
