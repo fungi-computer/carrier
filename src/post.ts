@@ -489,8 +489,13 @@ export type PostRuntime<R extends Record<string, PostRegistryRoute>> =
       kind: K,
       address: Schema.Schema.Type<R[K]["address"]>,
     ) => Readonly<{ key: string; row: PostRow }> | undefined;
-    /** Requeue a failed event or expedite its settled retry, preserving its prepared fact. */
-    retry: (key: string) => Promise<void>;
+    /** Requeue a failed event or expedite its settled retry, preserving its prepared fact.
+     * With `priority`, a pending delivery's whole queue also moves to the front
+     * of the drain (each queue keeps its own order): a caller is waiting on it. */
+    retry: (
+      key: string,
+      options?: Readonly<{ priority?: number }>,
+    ) => Promise<void>;
     /** Inspect one producer-local row or receipt. */
     read: (key: string) => PostRow | undefined;
     /** Bounded alarm sweep; preserves pending work, dead letters and each address head. */
@@ -754,22 +759,32 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
     });
   };
 
-  const retry: PostRuntime<R>["retry"] = async (input) => {
+  const retry: PostRuntime<R>["retry"] = async (input, retryOptions) => {
     const key = Schema.decodeUnknownSync(Key)(input);
     store.commit(() => {
       const row = readRow(key);
       if (row === undefined || row.state === "delivered") return;
       if (row.state === "pending") {
-        options.transactional.expediteQueuedJob(row.jobId, options.now());
+        if (retryOptions?.priority === undefined)
+          options.transactional.expediteQueuedJob(row.jobId, options.now());
+        else
+          options.transactional.promoteQueue(
+            queueOf(row.envelope),
+            retryOptions.priority,
+            options.now(),
+          );
         return;
       }
-      enqueueJob({
-        state: "pending",
-        envelope: row.envelope,
-        jobId: ids.work.generate(),
-        delivery: row.delivery,
-        deadlineAt: row.deadlineAt,
-      });
+      enqueueJob(
+        {
+          state: "pending",
+          envelope: row.envelope,
+          jobId: ids.work.generate(),
+          delivery: row.delivery,
+          deadlineAt: row.deadlineAt,
+        },
+        retryOptions?.priority,
+      );
     });
     await options.scheduleWake(options.now());
   };

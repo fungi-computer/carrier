@@ -218,7 +218,7 @@ type PostRuntime<R> = Readonly<{
         row: PostRow;
       }>
     | undefined;
-  retry: (key) => Promise<void>;
+  retry: (key, options?) => Promise<void>;
   read: (key) => PostRow | undefined;
   pruneDelivered: () => Promise<void>;
   nextCleanup: () => number | null;

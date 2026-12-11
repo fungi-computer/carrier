@@ -1,5 +1,16 @@
 # @fungi.computer/carrier
 
+## 0.3.1
+
+### Patch Changes
+
+- Changes since 0.3.0:
+
+  - perf(hub): open the desktop faster after a Team has been idle
+
+- Updated dependencies
+  - @fungi.computer/watchdog@0.2.1
+
 ## 0.3.0
 
 ### Minor Changes
