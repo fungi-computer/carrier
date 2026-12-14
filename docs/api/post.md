@@ -97,6 +97,19 @@ Receiver's idempotent admission decision.
 
 ---
 
+### PostFailure
+
+```ts
+type PostFailure = Readonly<{
+  name: string;
+  message: string;
+}>;
+```
+
+Host-redacted failure facts, safe to retain beside a retry.
+
+---
+
 ### PostEnvelope
 
 ```ts
@@ -296,6 +309,12 @@ const PostRowSchema: fromJsonString<
             event: Unknown;
           }>
         >;
+        lastFailure: optional<
+          Struct<{
+            name: String;
+            message: String;
+          }>
+        >;
       }>,
       Struct<{
         state: Literal<"delivered">;
@@ -319,6 +338,12 @@ const PostRowSchema: fromJsonString<
             kind: String;
             address: Unknown;
             event: Unknown;
+          }>
+        >;
+        lastFailure: optional<
+          Struct<{
+            name: String;
+            message: String;
           }>
         >;
       }>,
@@ -481,9 +506,9 @@ Decode at both persisted and DO boundaries with the route's Effect Schema.
 
 #### Parameters
 
-| Parameter | Type                                                                                                                                                                                         |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `options` | `Readonly`\<\{ `routes`: `R`; `owner`: `WatchdogSqliteOwner`; `transactional`: `WatchdogTransactionalProjection`; `now`: () => `number`; `scheduleWake`: (`at`) => `Promise`\<`void`\>; \}\> |
+| Parameter | Type                                                                                                                                                                                                                                                                                   |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `options` | `Readonly`\<\{ `routes`: `R`; `owner`: `WatchdogSqliteOwner`; `transactional`: `WatchdogTransactionalProjection`; `now`: () => `number`; `scheduleWake`: (`at`) => `Promise`\<`void`\>; `onFailure?`: (`kind`, `attempt`, `cause`) => `Promise`\<[`PostFailure`](#postfailure)\>; \}\> |
 
 #### Returns
 

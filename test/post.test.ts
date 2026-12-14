@@ -1133,3 +1133,61 @@ it("refuses a pre-scheduler SQLite Post store without loading, admitting or rewr
   ).toEqual({ count: 0 });
   expect(received).toEqual([]);
 });
+
+it("reports every unavailable attempt and retains the last safe explanation until delivery", async () => {
+  const owner = sqliteOwner();
+  let now = 100;
+  let accepts = false;
+  const cause = new Error("Receiver unavailable");
+  const onFailure = vi.fn<
+    NonNullable<Parameters<typeof createPost>[0]["onFailure"]>
+  >((_kind, _attempt, failure) => {
+    expect(failure).toBe(cause);
+    return Promise.resolve({
+      name: "Error",
+      message: "Receiver unavailable",
+    });
+  });
+  const post = await openPost({
+    owner,
+    now: () => now,
+    scheduleWake: () => Promise.resolve(),
+    onFailure,
+    routes: {
+      fact: definePostRoute({
+        addressKind: "team",
+        address,
+        event,
+        name: ({ teamId }) => teamId,
+        namespace: {
+          getByName: () => ({
+            deliver: () =>
+              accepts
+                ? Promise.resolve("accepted" as const)
+                : Promise.reject(cause),
+          }),
+        },
+      }),
+    },
+  });
+  post.send({
+    key: "failure-reason",
+    kind: "fact",
+    address: { teamId: "team-a" },
+    event: { text: "hello" },
+  });
+  await post.tick();
+  expect(onFailure).toHaveBeenLastCalledWith("fact", 1, cause);
+  expect(post.latest("fact", { teamId: "team-a" })?.row).toMatchObject({
+    state: "pending",
+    lastFailure: { name: "Error", message: "Receiver unavailable" },
+  });
+  now = (await post.wakeState()).nextWakeAt ?? 100_000;
+  await post.tick();
+  expect(onFailure).toHaveBeenLastCalledWith("fact", 2, cause);
+  accepts = true;
+  now = (await post.wakeState()).nextWakeAt ?? 200_000;
+  await post.tick();
+  expect(post.read("failure-reason")).toEqual({ state: "delivered" });
+  expect(onFailure).toHaveBeenCalledTimes(2);
+});

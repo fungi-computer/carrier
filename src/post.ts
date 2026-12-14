@@ -51,6 +51,12 @@ export const PostEnvelopeSchema = Schema.Struct({
   address: Schema.Unknown,
   event: Schema.Unknown,
 });
+/** Host-redacted failure facts, safe to retain beside a retry. */
+export type PostFailure = Readonly<{ name: string; message: string }>;
+const PostFailureSchema = Schema.Struct({
+  name: Schema.String.check(Schema.isMaxLength(200)),
+  message: Schema.String.check(Schema.isMaxLength(200)),
+});
 /** Persisted Post row parser. */
 export const PostRowSchema = Schema.fromJsonString(
   Schema.Union([
@@ -62,6 +68,7 @@ export const PostRowSchema = Schema.fromJsonString(
       ),
       jobId: Key,
       delivery: Schema.optional(PostEnvelopeSchema),
+      lastFailure: Schema.optional(PostFailureSchema),
     }),
     Schema.Struct({
       state: Schema.Literal("delivered"),
@@ -77,6 +84,7 @@ export const PostRowSchema = Schema.fromJsonString(
       ),
       receipt: Schema.optional(Schema.Json),
       delivery: Schema.optional(PostEnvelopeSchema),
+      lastFailure: Schema.optional(PostFailureSchema),
     }),
   ]),
 );
@@ -512,6 +520,12 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
     transactional: WatchdogTransactionalProjection;
     now: () => number;
     scheduleWake: (at: number) => Promise<void>;
+    /** Log an attempt and return its bounded, redacted diagnostic for inspection. */
+    onFailure?: (
+      kind: string,
+      attempt: number,
+      cause: unknown,
+    ) => Promise<PostFailure>;
   }>,
 ): PostRuntime<R> {
   const store = openPostStore(options.owner, options.now);
@@ -620,6 +634,7 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
         ...terminal,
         envelope: row.envelope,
         attempts,
+        ...(row.lastFailure !== undefined && { lastFailure: row.lastFailure }),
       };
       const settled =
         row.deadlineAt === undefined
@@ -689,10 +704,24 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
         });
       },
     });
+    const lastFailure =
+      evidence.result !== "unavailable" || options.onFailure === undefined
+        ? undefined
+        : Schema.decodeUnknownSync(PostFailureSchema)(
+            await options.onFailure(
+              row.envelope.kind,
+              reservation.count,
+              evidence.failure,
+            ),
+          );
     return store.commit(() => {
-      const current = readRow(postKey);
+      let current = readRow(postKey);
       if (current?.state !== "pending" || current.jobId !== job.jobId)
         return { kind: "completed" };
+      if (lastFailure !== undefined) {
+        current = { ...current, lastFailure };
+        putRow(postKey, current);
+      }
       const disposition = postDisposition(
         evidence,
         route,

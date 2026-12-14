@@ -1,5 +1,13 @@
 # @fungi.computer/carrier
 
+## 0.3.2
+
+### Patch Changes
+
+- Changes since 0.3.1:
+
+  - fix(hub): preserve staging failure causes
+
 ## 0.3.1
 
 ### Patch Changes
