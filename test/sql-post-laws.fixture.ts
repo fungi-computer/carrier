@@ -44,6 +44,57 @@ const envelope = (key = "one", text = "hello"): PostEnvelope => ({
 });
 
 export function sqlPostLaws(open: (retry?: SqlPostRetry) => Promise<Fixture>) {
+  it("keeps a sleeping queue ordered while other queues and cancellations advance", async () => {
+    const f = await open();
+    const delivered: string[] = [];
+    const worker = f.worker((job) => {
+      delivered.push(job.jobId);
+      return Promise.resolve({ kind: "completed" });
+    });
+    try {
+      const due = f.clock.now + 500;
+      for (const [jobId, queue, priority, notBefore] of [
+        ["tail", "a", 3, 0],
+        ["sleeping", "a", 4, due],
+        ["cancel", "a", 2, due],
+        ["first", "b", 1, 0],
+        ["second", "c", 1, 0],
+      ] as const) {
+        await worker.ingest({
+          jobId,
+          queue,
+          priority,
+          notBefore,
+          lane: "test",
+          state: "queued",
+          payload: null,
+        });
+      }
+      await worker.cancel({ jobId: "cancel", cancellationId: "stop" });
+      await expect(worker.tick()).resolves.toMatchObject({
+        job: { jobId: "cancel", outcome: "cancelled" },
+      });
+      await worker.tick();
+      await worker.tick();
+      expect(delivered).toEqual(["first", "second"]);
+      await expect(worker.tick()).resolves.toEqual({ status: "no_ready" });
+      await expect(worker.wakeState(f.clock.now)).resolves.toEqual({
+        pending: false,
+        nextWakeAt: due,
+      });
+      f.clock.now = due;
+      await expect(worker.wakeState(due)).resolves.toEqual({
+        pending: true,
+        nextWakeAt: null,
+      });
+      await worker.tick();
+      await worker.tick();
+      expect(delivered).toEqual(["first", "second", "sleeping", "tail"]);
+    } finally {
+      await f.close();
+    }
+  });
+
   it("retains the final charged delivery when its receipt crosses the receiver fence", async () => {
     const f = await open({ maxAttempts: 1, baseDelayMs: 17, maxDelayMs: 45 });
     try {
@@ -232,10 +283,20 @@ export function sqlPostLaws(open: (retry?: SqlPostRetry) => Promise<Fixture>) {
       await f.commit(envelope());
       const first = f.watchdog.tick();
       await Promise.race([started, first]);
-      expect(await f.reopen().watchdog.tick()).toEqual({ status: "no_ready" });
-      release();
-      await first;
+      try {
+        await f.commit(envelope("follow"));
+        const other = f.reopen().watchdog;
+        await expect(other.wakeState(f.clock.now)).resolves.toMatchObject({
+          pending: false,
+        });
+        await expect(other.tick()).resolves.toEqual({ status: "no_ready" });
+      } finally {
+        release();
+        await first;
+      }
       expect(f.deliveries).toEqual(["one"]);
+      await f.watchdog.tick();
+      expect(f.deliveries).toEqual(["one", "follow"]);
       await f.watchdog.ingest({
         jobId: "cancel-me",
         queue: "q",

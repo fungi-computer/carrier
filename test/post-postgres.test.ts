@@ -237,6 +237,89 @@ const openFixture = async (retry?: SqlPostRetry): Promise<Fixture> => {
 };
 sqlPostLaws(openFixture);
 
+it("checks a burst of independent queues without a scan per message", async () => {
+  await openFixture();
+  if (pool === undefined) throw new Error("Postgres fixture was not started");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(`INSERT INTO watchdog_jobs
+      (job_id, queue_name, lane, priority, payload_json, state)
+      SELECT 'job-' || i, 'queue-' || i, 'post', 0, 'null', 'queued'
+      FROM generate_series(1, 1000) i`);
+    await client.query("ANALYZE watchdog_jobs");
+    const worker = createPostgresWatchdog({
+      database: client,
+      execute: () => Promise.resolve({ kind: "completed" }),
+      wake: { recompute: () => Promise.resolve() },
+    });
+    // Count work on this connection only. Allow incidental lookups without
+    // pinning a specific PostgreSQL plan or a machine-dependent time budget.
+    const scans = async () => {
+      const result = await client.query(
+        "SELECT (seq_scan + idx_scan)::int AS scans FROM pg_stat_xact_user_tables WHERE relid='watchdog_jobs'::regclass",
+      );
+      return Schema.decodeUnknownSync(Schema.Struct({ scans: Schema.Number }))(
+        result.rows[0],
+      ).scans;
+    };
+    const start = await scans();
+    await expect(worker.wakeState(Date.now())).resolves.toMatchObject({
+      pending: true,
+    });
+    const afterWake = await scans();
+    await expect(worker.tick()).resolves.toMatchObject({
+      job: { jobId: "job-1" },
+    });
+    expect.soft(afterWake - start).toBeLessThan(100);
+    expect((await scans()) - afterWake).toBeLessThan(100);
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
+});
+
+it("skips a locked queue head without letting its follower jump ahead", async () => {
+  const f = await openFixture();
+  if (pool === undefined) throw new Error("Postgres fixture was not started");
+  const lock = await pool.connect();
+  try {
+    await f.commit({
+      key: "head",
+      kind: "account",
+      address: { id: "a" },
+      event: { text: "one" },
+    });
+    await f.commit({
+      key: "tail",
+      kind: "account",
+      address: { id: "a" },
+      event: { text: "two" },
+    });
+    await f.commit({
+      key: "other",
+      kind: "account",
+      address: { id: "b" },
+      event: { text: "three" },
+    });
+    await lock.query("BEGIN");
+    await lock.query(
+      "SELECT job_id FROM watchdog_jobs ORDER BY sequence LIMIT 1 FOR UPDATE",
+    );
+    await f.watchdog.tick();
+    expect(f.deliveries).toEqual(["other"]);
+    await expect(f.reopen().watchdog.tick()).resolves.toEqual({
+      status: "no_ready",
+    });
+  } finally {
+    await lock.query("ROLLBACK");
+    lock.release();
+  }
+  await f.watchdog.tick();
+  await f.watchdog.tick();
+  expect(f.deliveries).toEqual(["other", "head", "tail"]);
+});
+
 it("serializes erasure with requeue of the same charged job", async () => {
   const f = await openFixture();
   if (pool === undefined) throw new Error("Postgres fixture was not started");
