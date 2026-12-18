@@ -142,7 +142,10 @@ try {
   assert.deepEqual(await native.send(email), sent);
   await native.alarm();
   assert.equal(nativeCalls, 1);
-  assert.equal(await nativeStore.storage.getAlarm(), null);
+  // Nothing is pending, so the only wake left is the receipt's retention expiry.
+  const retentionAlarm = await nativeStore.storage.getAlarm();
+  assert.ok(Number.isInteger(retentionAlarm));
+  assert.ok(retentionAlarm > Date.now());
 } finally {
   portableStore.close();
   nativeStore.close();
