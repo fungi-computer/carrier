@@ -106,6 +106,16 @@ export class CarrierFixture extends DurableObject {
     await this.alarm();
   }
 
+  /** Restore the alarm representation a retry can see before owner repair. */
+  async restoredPastAlarm() {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      await this.carrier();
+      await this.ctx.storage.setAlarm(Date.now() - 1_000);
+      await this.alarm();
+      return { alarm: await this.ctx.storage.getAlarm(), now: Date.now() };
+    });
+  }
+
   async inspect() {
     return {
       calls: (await this.ctx.storage.get("fixture:provider-calls")) ?? [],

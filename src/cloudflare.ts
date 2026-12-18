@@ -3,6 +3,7 @@ import type {
   EmailMessageBuilder,
   SendEmail,
 } from "@cloudflare/workers-types";
+import { DurableWakes } from "@fungi.computer/watchdog/cloudflare";
 import type { WatchdogSqliteOwner } from "@fungi.computer/watchdog";
 
 import { createCarrier, type Carrier, type Options } from "./index.js";
@@ -41,13 +42,29 @@ export async function createCloudflareCarrier(
   options: CloudflareCarrierOptions,
 ): Promise<CloudflareCarrier> {
   const storage = options.storage;
-  const arm = async () => {
-    const current = await storage.getAlarm();
-    const recoveryAt = Date.now() + 5_000;
-    await storage.setAlarm(
-      current === null ? recoveryAt : Math.min(current, recoveryAt),
-    );
-  };
+  const wakes = new DurableWakes({
+    storage,
+    sources: [
+      {
+        next: async () => {
+          const due = (await carrier.hasPendingWork())
+            ? Date.now() + 5_000
+            : await carrier.nextRetentionAt();
+          return due === null
+            ? null
+            : {
+                owner: "carrier",
+                due: Math.max(Date.now() + 5_000, due),
+              };
+        },
+        drain: async () => {
+          // Persist recovery before provider I/O; Carrier retains claims and retries.
+          await wakes.poke(Date.now() + 5_000);
+          await carrier.tick();
+        },
+      },
+    ],
+  });
   const configuration: Options = {
     storage,
     now: Date.now,
@@ -56,13 +73,8 @@ export async function createCloudflareCarrier(
         ? options.transport
         : cloudflareEmailTransport(options.email),
     host: {
-      commit: (mutation) =>
-        storage.transaction(async () => {
-          const result = mutation();
-          await arm();
-          return result;
-        }),
-      requestWake: arm,
+      commit: (mutation) => wakes.commit(mutation, Date.now() + 5_000),
+      requestWake: () => wakes.poke(Date.now() + 5_000),
     },
   };
   const carrier = await createCarrier(
@@ -70,30 +82,8 @@ export async function createCloudflareCarrier(
       ? configuration
       : { ...configuration, canSend: options.canSend },
   );
-  const schedule = async () => {
-    if (await carrier.hasPendingWork()) return arm();
-    const retentionAt = await carrier.nextRetentionAt();
-    if (retentionAt === null) await storage.deleteAlarm();
-    else await storage.setAlarm(Math.max(Date.now() + 5_000, retentionAt));
-  };
-  await schedule();
-  let active: Promise<void> | undefined;
-  const alarm = () => {
-    if (active !== undefined) return active;
-    const operation = (async () => {
-      // Re-arm before external I/O so recovery survives an interrupted alarm.
-      await arm();
-      await carrier.tick();
-      await storage.transaction(async () => {
-        await schedule();
-      });
-    })();
-    active = operation;
-    return operation.finally(() => {
-      active = undefined;
-    });
-  };
-  return { send: carrier.send, get: carrier.get, alarm };
+  await wakes.repair();
+  return { send: carrier.send, get: carrier.get, alarm: () => wakes.fire() };
 }
 
 /**

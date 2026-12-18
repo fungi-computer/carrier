@@ -320,3 +320,11 @@ it("retains one recipient Message identity across repeated visible and blind rol
     },
   ]);
 });
+
+it("repairs a restored past alarm after an interrupted mail dispatch", async () => {
+  const owner = env.CARRIER.getByName(globalThis.crypto.randomUUID());
+  await owner.configure("before_dispatch");
+  await owner.send(ordinary());
+  const restored = await owner.restoredPastAlarm();
+  expect(restored.alarm).toBeGreaterThan(restored.now);
+});
