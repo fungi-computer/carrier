@@ -1,5 +1,20 @@
 # @fungi.computer/carrier
 
+## 0.3.13
+
+### Patch Changes
+
+- Changes since 0.3.12:
+
+  - fix(tooling): pack each package once for every stranger proof
+
+- Updated dependencies
+- Updated dependencies
+- Updated dependencies
+  - @fungi.computer/almanac@0.2.3
+  - @fungi.computer/cairn@0.1.2
+  - @fungi.computer/watchdog@0.4.2
+
 ## 0.3.12
 
 ### Patch Changes
