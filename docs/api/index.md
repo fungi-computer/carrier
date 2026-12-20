@@ -270,10 +270,10 @@ function createCarrier(options): Promise<Readonly<{
      status:   | "expired"
         | "rejected"
         | "queued"
+        | "refused"
         | "outcome_unknown"
         | "dispatching"
         | "provider_accepted"
-        | "refused"
         | "superseded";
      providerMessageId?: string;
      providerRejection?: Readonly<{
@@ -293,10 +293,10 @@ function createCarrier(options): Promise<Readonly<{
      status:   | "expired"
         | "rejected"
         | "queued"
+        | "refused"
         | "outcome_unknown"
         | "dispatching"
         | "provider_accepted"
-        | "refused"
         | "superseded";
      providerMessageId?: string;
      providerRejection?: Readonly<{
@@ -331,14 +331,14 @@ store are unsupported. Native adapters supply their runtime ownership.
 
 `Promise`\<`Readonly`\<\{ `send`: (`submission`) => `Promise`\<`Readonly`\<\{
 `id`: `string`; `status`: \| `"expired"` \| `"rejected"` \| `"queued"` \|
-`"outcome_unknown"` \| `"dispatching"` \| `"provider_accepted"` \| `"refused"`
+`"refused"` \| `"outcome_unknown"` \| `"dispatching"` \| `"provider_accepted"`
 \| `"superseded"`; `providerMessageId?`: `string`; `providerRejection?`:
 `Readonly`\<\{ `code`: `string`; `class`: ... \| ...; \}\>; `messages`: readonly
 `Readonly`\<\{ `id`: `string`; `recipient`: `string`; `roles`: readonly ...[];
 `status`: `"unconfirmed"`; \}\>[]; \}\>\>; `get`: (`id`) => `Promise`\< \|
 `Readonly`\<\{ `id`: `string`; `status`: \| `"expired"` \| `"rejected"` \|
-`"queued"` \| `"outcome_unknown"` \| `"dispatching"` \| `"provider_accepted"` \|
-`"refused"` \| `"superseded"`; `providerMessageId?`: `string`;
+`"queued"` \| `"refused"` \| `"outcome_unknown"` \| `"dispatching"` \|
+`"provider_accepted"` \| `"superseded"`; `providerMessageId?`: `string`;
 `providerRejection?`: `Readonly`\<\{ `code`: ...; `class`: ...; \}\>;
 `messages`: readonly `Readonly`\<\{ `id`: ...; `recipient`: ...; `roles`: ...;
 `status`: ...; \}\>[]; \}\> \| `undefined`\>; `tick`: () => `Promise`\<`void`\>;

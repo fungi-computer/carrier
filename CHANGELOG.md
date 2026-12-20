@@ -1,5 +1,16 @@
 # @fungi.computer/carrier
 
+## 0.3.11
+
+### Patch Changes
+
+- Changes since 0.3.10:
+
+  - fix(carrier): synchronize generated API union display
+
+- Updated dependencies
+  - @fungi.computer/watchdog@0.4.0
+
 ## 0.3.10
 
 ### Patch Changes
