@@ -1,5 +1,13 @@
 # @fungi.computer/carrier
 
+## 0.3.14
+
+### Patch Changes
+
+- Updated dependencies
+  - @fungi.computer/almanac@0.2.4
+  - @fungi.computer/watchdog@0.4.3
+
 ## 0.3.13
 
 ### Patch Changes
