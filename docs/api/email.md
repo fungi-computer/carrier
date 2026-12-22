@@ -70,6 +70,12 @@ Re-exports [SendEvidence](index.md#sendevidence)
 
 ---
 
+### SendingPause
+
+Re-exports [SendingPause](index.md#sendingpause)
+
+---
+
 ### Submission
 
 Re-exports [Submission](index.md#submission)

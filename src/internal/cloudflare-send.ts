@@ -14,21 +14,34 @@ const Temporary = Schema.Literals([
   "E_RATE_LIMIT_EXCEEDED",
   "E_DAILY_LIMIT_EXCEEDED",
   "E_INTERNAL_SERVER_ERROR",
+  // Domain onboarding has not finished; documented as "retry the send later".
+  "E_EMAIL_SENDING_NOT_READY",
 ]);
 const isTemporary = Schema.is(Temporary);
+// Nothing is wrong with this mail, and every other one gets the same answer
+// until the cause is gone.
+const Paused = Schema.Literals([
+  // "Email Sending is paused for the account."
+  "E_ACCOUNT_SUSPENDED",
+  // Our own sending domain, not the recipient.
+  "E_SENDER_NOT_VERIFIED",
+  "E_SENDER_DOMAIN_NOT_AVAILABLE",
+  "E_SENDER_DOMAIN_NOT_CONFIGURED",
+]);
+const isPaused = Schema.is(Paused);
 const Rejection = Schema.Struct({
   code: Schema.Union([
     Temporary,
-    // Request, sender, recipient or header validity; retrying cannot help.
+    Paused,
+    // Request, recipient or header validity; retrying cannot help.
     Schema.Literals([
       "E_VALIDATION_ERROR",
       "E_FIELD_MISSING",
       "E_TOO_MANY_RECIPIENTS",
       "E_TOO_MANY_ATTACHMENTS",
-      "E_SENDER_NOT_VERIFIED",
       "E_RECIPIENT_NOT_ALLOWED",
       "E_RECIPIENT_SUPPRESSED",
-      "E_SENDER_DOMAIN_NOT_AVAILABLE",
+      "E_RECIPIENT_PLAN_RESTRICTED",
       "E_CONTENT_TOO_LARGE",
       "E_HEADER_NOT_ALLOWED",
       "E_HEADER_USE_API_FIELD",
@@ -74,7 +87,11 @@ export async function sendCloudflareEmail(
       return {
         kind: "provider_rejected",
         code,
-        class: isTemporary(code) ? "temporary" : "permanent",
+        class: isPaused(code)
+          ? "paused"
+          : isTemporary(code)
+            ? "temporary"
+            : "permanent",
       };
     }
     return Option.match(decodeCode(error), {

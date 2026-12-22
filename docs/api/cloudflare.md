@@ -30,6 +30,7 @@ Native SQLite and alarms; the Cloudflare adapter owns their atomic composition.
 type CloudflareCarrierOptions = Readonly<{
   storage: CloudflareCarrierStorage;
   canSend?: (emailId) => Promise<boolean>;
+  outsideRecipientCap?: (emailId) => boolean;
 }> &
   | Readonly<{
   email: SendEmail;
@@ -48,7 +49,7 @@ Native storage/wake composition with exactly one provider capability.
 ### CloudflareCarrier
 
 ```ts
-type CloudflareCarrier = Pick<Carrier, "send" | "get"> &
+type CloudflareCarrier = Pick<Carrier, "send" | "get" | "sendingPause"> &
   Readonly<{
     alarm: () => Promise<void>;
   }>;

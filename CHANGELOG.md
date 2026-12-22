@@ -1,5 +1,17 @@
 # @fungi.computer/carrier
 
+## 0.4.0
+
+### Minor Changes
+
+- Changes since 0.3.14:
+
+  - fix(hub): never lose a credit notice to the hourly mail limit
+  - fix(hub): keep mail waiting while our sending domain is refused
+  - fix(hub): keep refused addresses from prolonging an email pause
+  - feat(carrier): hold mail while the provider has paused the account
+  - fix(carrier): treat a suspended email account as a refusal that sent nothing
+
 ## 0.3.14
 
 ### Patch Changes

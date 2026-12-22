@@ -4,7 +4,12 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 
 import { openOwner } from "./internal/owner.js";
-import type { Options, Receipt, Submission } from "./internal/contracts.js";
+import type {
+  Options,
+  Receipt,
+  SendingPause,
+  Submission,
+} from "./internal/contracts.js";
 import { CarrierError } from "./internal/contracts.js";
 
 export { CarrierError } from "./internal/contracts.js";
@@ -18,6 +23,7 @@ export type {
   ProviderRejection,
   Receipt,
   SendEvidence,
+  SendingPause,
   Submission,
 } from "./internal/contracts.js";
 
@@ -33,6 +39,8 @@ export type Carrier = Readonly<{
   hasPendingWork: () => Promise<boolean>;
   /** Earliest terminal-receipt expiry; hosts retain a wake even without pending dispatch. */
   nextRetentionAt: () => Promise<number | null>;
+  /** The provider's stop on this account, or null while it accepts Emails. */
+  sendingPause: () => Promise<SendingPause | null>;
 }>;
 
 const run = <A>(operation: Effect.Effect<A, CarrierError>): Promise<A> =>
@@ -58,5 +66,6 @@ export async function createCarrier(options: Options): Promise<Carrier> {
     tick: () => run(owner.tick),
     hasPendingWork: () => run(owner.hasPendingWork),
     nextRetentionAt: () => run(owner.nextRetentionAt),
+    sendingPause: () => run(owner.sendingPause),
   };
 }

@@ -40,6 +40,25 @@ describe("native Cloudflare send boundary", () => {
     expect(result).not.toHaveProperty("bcc");
   });
 
+  it.each([
+    ["E_ACCOUNT_SUSPENDED", "paused"],
+    ["E_EMAIL_SENDING_NOT_READY", "temporary"],
+    ["E_SENDER_NOT_VERIFIED", "paused"],
+    ["E_SENDER_DOMAIN_NOT_AVAILABLE", "paused"],
+    ["E_SENDER_DOMAIN_NOT_CONFIGURED", "paused"],
+    ["E_RECIPIENT_PLAN_RESTRICTED", "permanent"],
+  ])("reads %s as a %s refusal", async (code, rejectionClass) => {
+    const binding: SendEmail = {
+      send: () =>
+        Promise.reject(Object.assign(new Error("Not accepted"), { code })),
+    };
+    expect(await sendCloudflareEmail(binding, email)).toEqual({
+      kind: "provider_rejected",
+      code,
+      class: rejectionClass,
+    });
+  });
+
   it("does not resend when acceptance may precede a lost response", async () => {
     let invocations = 0;
     const binding: SendEmail = {

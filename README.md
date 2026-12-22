@@ -177,9 +177,18 @@ binding's documented error `code`. A whole-request refusal before acceptance is
 - `temporary` codes (`E_RATE_LIMIT_EXCEEDED`, `E_DAILY_LIMIT_EXCEEDED`,
   `E_INTERNAL_SERVER_ERROR`) return the Email to `queued`. The same owner and
   wake dispatch it again after exponential backoff, until the retry budget is
-  spent.
-- `permanent` codes (sender, recipient, validation, size and header errors) end
-  as `rejected`.
+  spent. `E_EMAIL_SENDING_NOT_READY` is temporary too.
+- `paused` (`E_ACCOUNT_SUSPENDED`, `E_SENDER_NOT_VERIFIED` and
+  `E_SENDER_DOMAIN_*`) means the provider sends nothing for the account or its
+  sending domain. Every Email stays `queued` with its content and spends no
+  attempt. Carrier offers the provider one Email every 15 minutes; the first
+  acceptance releases the rest. If the offered Email is refused for itself (a
+  `permanent` code), the next is offered 5 seconds later instead of 15 minutes.
+  `sendBefore` still applies, so a stale Email expires instead of going out
+  late. `sendingPause()` returns the code, when it started and the next probe,
+  or `null`.
+- `permanent` codes (recipient, validation, size and header errors) end as
+  `rejected`.
 
 The receipt's `providerRejection` carries the last code and class.
 `E_DELIVERY_FAILED`, undocumented codes and exceptions without a code stay
@@ -189,7 +198,9 @@ The receipt's `providerRejection` carries the last code and class.
 normalized recipient address in a rolling window. Emails that never reached the
 provider (refused, rejected, expired or superseded) do not count. Over the cap,
 `send()` durably records the submission as `refused` and never dispatches it. A
-replay of that ID returns the same refused receipt.
+replay of that ID returns the same refused receipt. A host may name IDs whose
+number its source already bounds with `outsideRecipientCap(emailId)`: the cap
+never refuses them, and they use up no place of other Emails.
 
 **Expiring or superseded email.** Ordinary email needs no expiry or validity
 callback. A source that owns expiring messages can supply `sendBefore`, an

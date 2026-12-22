@@ -83,6 +83,7 @@ type Carrier = Readonly<{
   tick: () => Promise<void>;
   hasPendingWork: () => Promise<boolean>;
   nextRetentionAt: () => Promise<number | null>;
+  sendingPause: () => Promise<SendingPause | null>;
 }>;
 ```
 
@@ -158,11 +159,28 @@ A recipient Message is distinct from its Email and provider request.
 ```ts
 type ProviderRejection = Readonly<{
   code: string;
-  class: "permanent" | "temporary";
+  class: "permanent" | "temporary" | "paused";
 }>;
 ```
 
-A provider's definite refusal of a whole request: retryable or final.
+A provider's definite refusal of a whole request: retryable, final, or `paused`
+when the provider sends nothing for this account, whoever it is to.
+
+---
+
+### SendingPause
+
+```ts
+type SendingPause = Readonly<{
+  code: string;
+  since: number;
+  probeAt: number;
+}>;
+```
+
+The provider refuses every Email from this account. Carrier keeps accepted
+Emails queued with their content and offers the provider one of them at
+`probeAt`; the first acceptance releases the rest.
 
 ---
 
@@ -183,7 +201,8 @@ Durable submission and aggregate dispatch evidence, without credential content.
 provider attempt; `rejected` means the provider definitely refused it (a
 permanent rejection, or temporary rejections until retries ran out).
 `providerRejection` is the last provider refusal, also while a temporary
-rejection waits `queued` for its retry.
+rejection waits `queued` for its retry. Every `queued` Email reports the
+`paused` one while sending is paused, whether or not it was itself offered.
 
 ---
 
@@ -232,6 +251,7 @@ type Options = Readonly<{
   host: Host;
   now: () => number;
   canSend?: (emailId) => Promise<boolean>;
+  outsideRecipientCap?: (emailId) => boolean;
   transport: (email) => Promise<SendEvidence>;
 }>;
 ```
@@ -278,7 +298,7 @@ function createCarrier(options): Promise<Readonly<{
      providerMessageId?: string;
      providerRejection?: Readonly<{
         code: string;
-        class: ... | ...;
+        class: ... | ... | ...;
      }>;
      messages: readonly Readonly<{
         id: string;
@@ -314,6 +334,13 @@ function createCarrier(options): Promise<Readonly<{
   tick: () => Promise<void>;
   hasPendingWork: () => Promise<boolean>;
   nextRetentionAt: () => Promise<number | null>;
+  sendingPause: () => Promise<
+     | Readonly<{
+     code: string;
+     since: number;
+     probeAt: number;
+   }>
+    | null>;
 }>>;
 ```
 
@@ -333,14 +360,16 @@ store are unsupported. Native adapters supply their runtime ownership.
 `id`: `string`; `status`: \| `"expired"` \| `"rejected"` \| `"queued"` \|
 `"refused"` \| `"outcome_unknown"` \| `"dispatching"` \| `"provider_accepted"`
 \| `"superseded"`; `providerMessageId?`: `string`; `providerRejection?`:
-`Readonly`\<\{ `code`: `string`; `class`: ... \| ...; \}\>; `messages`: readonly
-`Readonly`\<\{ `id`: `string`; `recipient`: `string`; `roles`: readonly ...[];
-`status`: `"unconfirmed"`; \}\>[]; \}\>\>; `get`: (`id`) => `Promise`\< \|
-`Readonly`\<\{ `id`: `string`; `status`: \| `"expired"` \| `"rejected"` \|
+`Readonly`\<\{ `code`: `string`; `class`: ... \| ... \| ...; \}\>; `messages`:
+readonly `Readonly`\<\{ `id`: `string`; `recipient`: `string`; `roles`: readonly
+...[]; `status`: `"unconfirmed"`; \}\>[]; \}\>\>; `get`: (`id`) => `Promise`\<
+\| `Readonly`\<\{ `id`: `string`; `status`: \| `"expired"` \| `"rejected"` \|
 `"queued"` \| `"refused"` \| `"outcome_unknown"` \| `"dispatching"` \|
 `"provider_accepted"` \| `"superseded"`; `providerMessageId?`: `string`;
 `providerRejection?`: `Readonly`\<\{ `code`: ...; `class`: ...; \}\>;
 `messages`: readonly `Readonly`\<\{ `id`: ...; `recipient`: ...; `roles`: ...;
 `status`: ...; \}\>[]; \}\> \| `undefined`\>; `tick`: () => `Promise`\<`void`\>;
 `hasPendingWork`: () => `Promise`\<`boolean`\>; `nextRetentionAt`: () =>
-`Promise`\<`number` \| `null`\>; \}\>\>
+`Promise`\<`number` \| `null`\>; `sendingPause`: () => `Promise`\< \|
+`Readonly`\<\{ `code`: `string`; `since`: `number`; `probeAt`: `number`; \}\> \|
+`null`\>; \}\>\>

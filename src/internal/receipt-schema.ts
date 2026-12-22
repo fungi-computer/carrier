@@ -11,3 +11,10 @@ export const CarrierStatusSchema = Schema.Literals([
   "expired",
   "superseded",
 ]);
+
+/** Whether a provider refusal is final, worth retrying, or a stop on the account. */
+export const RejectionClassSchema = Schema.Literals([
+  "permanent",
+  "temporary",
+  "paused",
+]);

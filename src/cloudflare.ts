@@ -21,6 +21,11 @@ export type CloudflareCarrierOptions = Readonly<{
   storage: CloudflareCarrierStorage;
   /** Return false only for a definitely obsolete source; throw when validity is unavailable. */
   canSend?: (emailId: string) => Promise<boolean>;
+  /**
+   * True for ids whose number the source itself bounds. The per-recipient cap
+   * neither refuses them nor counts them against other Emails.
+   */
+  outsideRecipientCap?: (emailId: string) => boolean;
 }> &
   (
     | Readonly<{ email: SendEmail; transport?: never }>
@@ -28,7 +33,7 @@ export type CloudflareCarrierOptions = Readonly<{
   );
 
 /** Ordinary submission operations and the native Durable Object alarm door. */
-export type CloudflareCarrier = Pick<Carrier, "send" | "get"> &
+export type CloudflareCarrier = Pick<Carrier, "send" | "get" | "sendingPause"> &
   Readonly<{
     /** Forward the Durable Object's native alarm to dispatch and rearm pending work. */
     alarm: () => Promise<void>;
@@ -47,8 +52,10 @@ export async function createCloudflareCarrier(
     sources: [
       {
         next: async () => {
+          // While paused nothing can go before the next probe; an Email
+          // accepted meanwhile brings its own wake.
           const due = (await carrier.hasPendingWork())
-            ? Date.now() + 5_000
+            ? ((await carrier.sendingPause())?.probeAt ?? Date.now() + 5_000)
             : await carrier.nextRetentionAt();
           return due === null
             ? null
@@ -77,13 +84,20 @@ export async function createCloudflareCarrier(
       requestWake: () => wakes.poke(Date.now() + 5_000),
     },
   };
-  const carrier = await createCarrier(
-    options.canSend === undefined
-      ? configuration
-      : { ...configuration, canSend: options.canSend },
-  );
+  const carrier = await createCarrier({
+    ...configuration,
+    ...(options.canSend !== undefined && { canSend: options.canSend }),
+    ...(options.outsideRecipientCap !== undefined && {
+      outsideRecipientCap: options.outsideRecipientCap,
+    }),
+  });
   await wakes.repair();
-  return { send: carrier.send, get: carrier.get, alarm: () => wakes.fire() };
+  return {
+    send: carrier.send,
+    get: carrier.get,
+    sendingPause: carrier.sendingPause,
+    alarm: () => wakes.fire(),
+  };
 }
 
 /**

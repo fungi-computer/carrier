@@ -29,10 +29,24 @@ export type Message = Readonly<{
   status: "unconfirmed";
 }>;
 
-/** A provider's definite refusal of a whole request: retryable or final. */
+/**
+ * A provider's definite refusal of a whole request: retryable, final, or
+ * `paused` when the provider sends nothing for this account, whoever it is to.
+ */
 export type ProviderRejection = Readonly<{
   code: string;
-  class: "permanent" | "temporary";
+  class: "permanent" | "temporary" | "paused";
+}>;
+
+/**
+ * The provider refuses every Email from this account. Carrier keeps accepted
+ * Emails queued with their content and offers the provider one of them at
+ * `probeAt`; the first acceptance releases the rest.
+ */
+export type SendingPause = Readonly<{
+  code: string;
+  since: number;
+  probeAt: number;
 }>;
 
 /**
@@ -41,7 +55,8 @@ export type ProviderRejection = Readonly<{
  * any provider attempt; `rejected` means the provider definitely refused it
  * (a permanent rejection, or temporary rejections until retries ran out).
  * `providerRejection` is the last provider refusal, also while a temporary
- * rejection waits `queued` for its retry.
+ * rejection waits `queued` for its retry. Every `queued` Email reports the
+ * `paused` one while sending is paused, whether or not it was itself offered.
  */
 export type Receipt = Readonly<{
   id: string;
@@ -77,6 +92,11 @@ export type Options = Readonly<{
   now: () => number;
   /** Return false only for a definitely obsolete source; throw when validity is unavailable. */
   canSend?: (emailId: string) => Promise<boolean>;
+  /**
+   * True for ids whose number the source itself bounds. The per-recipient cap
+   * neither refuses them nor counts them against other Emails.
+   */
+  outsideRecipientCap?: (emailId: string) => boolean;
   /** Make one provider attempt and report only observed evidence; Carrier owns retries. */
   transport: (email: Email) => Promise<SendEvidence>;
 }>;

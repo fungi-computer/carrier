@@ -3,7 +3,10 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import type { WatchdogSqliteOwner } from "@fungi.computer/watchdog";
 import { PostRowSchema } from "./post.js";
-import { CarrierStatusSchema } from "./internal/receipt-schema.js";
+import {
+  CarrierStatusSchema,
+  RejectionClassSchema,
+} from "./internal/receipt-schema.js";
 
 const Key = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256));
 /** One bounded scan; an empty filtered page can still have a continuation. */
@@ -77,7 +80,7 @@ export const CarrierReceiptSummarySchema = Schema.Struct({
   providerRejection: Schema.optional(
     Schema.Struct({
       code: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
-      class: Schema.Literals(["permanent", "temporary"]),
+      class: RejectionClassSchema,
     }),
   ),
 });
@@ -123,7 +126,7 @@ const StoredEmail = Schema.Struct({
   error_code: Schema.NullOr(
     Schema.NonEmptyString.check(Schema.isMaxLength(64)),
   ),
-  error_class: Schema.NullOr(Schema.Literals(["permanent", "temporary"])),
+  error_class: Schema.NullOr(RejectionClassSchema),
 });
 const hasTable = (sql: WatchdogSqliteOwner["sql"], name: string) =>
   sql

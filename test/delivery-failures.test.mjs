@@ -183,7 +183,7 @@ it("retries a temporary provider rejection after backoff under the same owner", 
 });
 
 it("finishes a permanent provider rejection without another invocation and logs it", async () => {
-  replies.push(providerError("E_SENDER_NOT_VERIFIED"));
+  replies.push(providerError("E_VALIDATION_ERROR"));
   await carrier.send(submission("permanent-1"));
   await drain();
   vi.advanceTimersByTime(carrierPolicy.retry.maxDelayMs);
@@ -191,7 +191,7 @@ it("finishes a permanent provider rejection without another invocation and logs 
 
   expect(await carrier.get("permanent-1")).toMatchObject({
     status: "rejected",
-    providerRejection: { code: "E_SENDER_NOT_VERIFIED", class: "permanent" },
+    providerRejection: { code: "E_VALIDATION_ERROR", class: "permanent" },
   });
   expect(calls).toBe(1);
   expect(await storage.getAlarm()).toBeGreaterThan(
@@ -203,7 +203,7 @@ it("finishes a permanent provider rejection without another invocation and logs 
   expect(logged).toHaveBeenCalledExactlyOnceWith("Carrier delivery failed", {
     id: "permanent-1",
     class: "permanent",
-    cause: "E_SENDER_NOT_VERIFIED",
+    cause: "E_VALIDATION_ERROR",
     status: "rejected",
     attempt: 1,
   });
@@ -248,6 +248,25 @@ it("keeps an unclassified provider failure unknown and never resends it", async 
     cause: "E_DELIVERY_FAILED",
     status: "outcome_unknown",
   });
+});
+
+it("neither refuses nor counts Emails the host keeps outside the cap", async () => {
+  const { messages } = carrierPolicy.recipientCap;
+  carrier = await createCloudflareCarrier({
+    storage,
+    outsideRecipientCap: (id) => id.startsWith("outside-"),
+    transport: async () => ({
+      kind: "provider_accepted",
+      providerMessageId: "accepted",
+    }),
+  });
+  const status = async (id) => (await carrier.send(submission(id))).status;
+  for (let index = 0; index <= messages; index++)
+    expect(await status(`outside-${index}`)).toBe("queued");
+  for (let index = 0; index < messages; index++)
+    expect(await status(`cap-${index}`)).toBe("queued");
+  expect(await status("cap-over")).toBe("refused");
+  expect(await status("outside-late")).toBe("queued");
 });
 
 it("refuses a submission over the per-recipient cap without a provider attempt", async () => {
@@ -319,4 +338,164 @@ it("rearms a bounded terminal backlog until every due batch is removed", async (
     );
   }
   expect(calls).toBe(0);
+});
+
+const { probeIntervalMs } = carrierPolicy.pause;
+const paused = () => providerError("E_ACCOUNT_SUSPENDED");
+const drainAll = async (alarms = 12) => {
+  for (let alarm = 0; alarm < alarms; alarm++) await carrier.alarm();
+};
+
+it("keeps every Email while the account is paused and releases them after one accepted probe", async () => {
+  const since = Date.now();
+  replies = [paused(), paused()];
+  for (const id of ["one", "two", "three"])
+    await carrier.send(submission(id, `${id}@example.net`));
+  expect(await carrier.sendingPause()).toBeNull();
+  await drainAll();
+  // One refusal is enough: the provider never sees the other two.
+  expect(calls).toBe(1);
+  expect(await carrier.sendingPause()).toEqual({
+    code: "E_ACCOUNT_SUSPENDED",
+    since,
+    probeAt: since + probeIntervalMs,
+  });
+  for (const id of ["one", "two", "three"])
+    expect(await carrier.get(id)).toMatchObject({
+      status: "queued",
+      providerRejection: { code: "E_ACCOUNT_SUSPENDED", class: "paused" },
+    });
+  // Nothing to do before the probe, so the store does not wake every 5 seconds.
+  expect(await storage.getAlarm()).toBe(since + probeIntervalMs);
+
+  vi.setSystemTime(since + probeIntervalMs);
+  await drainAll();
+  expect(calls).toBe(2);
+  expect(await carrier.sendingPause()).toMatchObject({ since });
+
+  vi.setSystemTime(since + 2 * probeIntervalMs);
+  await drainAll();
+  expect(calls).toBe(5);
+  expect(await carrier.sendingPause()).toBeNull();
+  for (const id of ["one", "two", "three"])
+    expect((await carrier.get(id)).status).toBe("provider_accepted");
+});
+
+it("outlasts the retry budget while paused, and never sends an Email past its expiry", async () => {
+  const start = Date.now();
+  const probes = carrierPolicy.retry.maxAttempts + 3;
+  replies = Array.from({ length: probes }, paused);
+  await carrier.send(submission("keeps", "keeps@example.net"));
+  await carrier.send({
+    ...submission("expires", "expires@example.net"),
+    sendBefore: start + probeIntervalMs + 1,
+  });
+  for (let probe = 0; probe < probes; probe++) {
+    vi.setSystemTime(start + probe * probeIntervalMs);
+    await drainAll();
+  }
+  expect(calls).toBe(probes);
+  expect((await carrier.get("keeps")).status).toBe("queued");
+  expect((await carrier.get("expires")).status).toBe("expired");
+  vi.setSystemTime(start + probes * probeIntervalMs);
+  await drainAll();
+  expect((await carrier.get("keeps")).status).toBe("provider_accepted");
+  expect(calls).toBe(probes + 1);
+});
+
+it("does not let refused addresses use up the probes once mail works again", async () => {
+  const start = Date.now();
+  const suppressed = () => providerError("E_RECIPIENT_SUPPRESSED");
+  replies = [paused()];
+  const bad = Array.from({ length: 10 }, (_, i) => `bad${i}`);
+  for (const id of [...bad, "good"])
+    await carrier.send(submission(id, `${id}@example.net`));
+  await drainAll();
+  expect(calls).toBe(1);
+
+  // Cloudflare lifts the pause; ten suppressed addresses are ahead of the good.
+  replies = bad.map(suppressed);
+  let last = calls;
+  let now = start + probeIntervalMs;
+  for (; (await carrier.get("good")).status === "queued"; now += 1000) {
+    vi.setSystemTime(now);
+    await drainAll(4);
+    if ((await carrier.sendingPause()) !== null)
+      expect(calls - last).toBeLessThanOrEqual(1);
+    last = calls;
+    expect(now).toBeLessThan(start + probeIntervalMs + 2 * 60_000);
+  }
+  for (const id of bad) expect((await carrier.get(id)).status).toBe("rejected");
+  // One offer each, never a second one for a refused address.
+  expect(calls).toBe(1 + bad.length + 1);
+  expect(await carrier.sendingPause()).toBeNull();
+});
+
+it("keeps waiting mail, one offer per interval, while our own domain is refused", async () => {
+  const start = Date.now();
+  const domain = "E_SENDER_DOMAIN_NOT_CONFIGURED";
+  // The account comes back, but Cloudflare no longer accepts our domain.
+  replies = [paused(), providerError(domain), providerError(domain)];
+  const ids = ["one", "two", "three"];
+  for (const id of ids) await carrier.send(submission(id, `${id}@example.net`));
+  for (let probe = 0; probe < 3; probe++) {
+    vi.setSystemTime(start + probe * probeIntervalMs);
+    await drainAll();
+    vi.setSystemTime(start + probe * probeIntervalMs + 60_000);
+    await drainAll();
+    expect(calls).toBe(probe + 1);
+  }
+  expect(await carrier.sendingPause()).toMatchObject({
+    code: domain,
+    since: start,
+  });
+  for (const id of ids)
+    expect(await carrier.get(id)).toMatchObject({
+      status: "queued",
+      providerRejection: { code: domain, class: "paused" },
+    });
+  vi.setSystemTime(start + 3 * probeIntervalMs);
+  await drainAll();
+  for (const id of ids)
+    expect((await carrier.get(id)).status).toBe("provider_accepted");
+});
+
+it("keeps the full interval when the edge refused the probe itself", async () => {
+  const start = Date.now();
+  replies = [paused()];
+  await carrier.send(submission("first", "first@example.net"));
+  await drainAll();
+  carrier = await createCloudflareCarrier({
+    storage,
+    transport: async () => ({
+      kind: "provider_rejected",
+      code: "E_EDGE_INVALID_REQUEST",
+      class: "permanent",
+    }),
+  });
+  vi.setSystemTime(start + probeIntervalMs);
+  await drainAll();
+  expect((await carrier.get("first")).status).toBe("rejected");
+  expect(await carrier.sendingPause()).toMatchObject({
+    probeAt: start + 2 * probeIntervalMs,
+  });
+});
+
+it("keeps the pause and the queue across a restart", async () => {
+  replies = [paused()];
+  await carrier.send(submission("first", "first@example.net"));
+  await drainAll();
+  carrier = await createCloudflareCarrier({
+    storage,
+    transport: async () => {
+      calls++;
+      return { kind: "provider_accepted", providerMessageId: "resumed" };
+    },
+  });
+  await carrier.send(submission("second", "second@example.net"));
+  await drainAll();
+  expect(calls).toBe(1);
+  vi.setSystemTime(Date.now() + probeIntervalMs);
+  await drainAll();
+  expect(calls).toBe(3);
 });
