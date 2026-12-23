@@ -13,6 +13,7 @@ import type {
 import { CarrierError } from "./internal/contracts.js";
 
 export { CarrierError } from "./internal/contracts.js";
+export { refuseReservedRecipients } from "./internal/recipients.js";
 export { CarrierStatusSchema } from "./internal/receipt-schema.js";
 export type {
   Address,
@@ -33,6 +34,13 @@ export type Carrier = Readonly<{
   send: (submission: Submission) => Promise<Receipt>;
   /** Read dispatch evidence, or undefined when this owner has no such submission. */
   get: (id: string) => Promise<Receipt | undefined>;
+  /**
+   * Delete this Email's recipients. A queued Email is superseded first; one
+   * being handed to the provider loses them when that ends and is not retried.
+   * The rest of the receipt stays, `providerMessageId` included. Unknown IDs are
+   * ignored.
+   */
+  forget: (id: string) => Promise<void>;
   /** Run one bounded dispatch/recovery step from the runtime's durable wake. */
   tick: () => Promise<void>;
   /** Report whether the runtime must retain a recovery wake. */
@@ -63,6 +71,7 @@ export async function createCarrier(options: Options): Promise<Carrier> {
   return {
     send: (submission) => run(owner.send(submission)),
     get: (id) => run(owner.get(id)),
+    forget: (id) => run(owner.forget(id)),
     tick: () => run(owner.tick),
     hasPendingWork: () => run(owner.hasPendingWork),
     nextRetentionAt: () => run(owner.nextRetentionAt),

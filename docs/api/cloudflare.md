@@ -49,7 +49,10 @@ Native storage/wake composition with exactly one provider capability.
 ### CloudflareCarrier
 
 ```ts
-type CloudflareCarrier = Pick<Carrier, "send" | "get" | "sendingPause"> &
+type CloudflareCarrier = Pick<
+  Carrier,
+  "send" | "get" | "forget" | "sendingPause"
+> &
   Readonly<{
     alarm: () => Promise<void>;
   }>;
@@ -88,7 +91,8 @@ function cloudflareEmailTransport(binding): (email) => Promise<SendEvidence>;
 ```
 
 The native binding as a Carrier transport. Exported so a host that holds the
-binding elsewhere (the Hub's Cloudflare edge) classifies sends identically.
+binding elsewhere classifies sends identically. Mail to a reserved or test
+domain is refused here, before the binding sees it.
 
 #### Parameters
 

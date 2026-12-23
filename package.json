@@ -1,6 +1,6 @@
 {
   "name": "@fungi.computer/carrier",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "author": "Levi <levi@technomancy.dev>",
   "description": "Durable email submission and recipient delivery tracking",
   "type": "module",
@@ -34,6 +34,22 @@
     "./post-postgres": {
       "types": "./dist/post-postgres.d.ts",
       "import": "./dist/post-postgres.js"
+    },
+    "./ses": {
+      "types": "./dist/ses.d.ts",
+      "import": "./dist/ses.js"
+    },
+    "./standing": {
+      "types": "./dist/standing.d.ts",
+      "import": "./dist/standing.js"
+    },
+    "./standing-d1": {
+      "types": "./dist/standing-d1.d.ts",
+      "import": "./dist/standing-d1.js"
+    },
+    "./standing-postgres": {
+      "types": "./dist/standing-postgres.d.ts",
+      "import": "./dist/standing-postgres.js"
     }
   },
   "files": [
@@ -55,7 +71,9 @@
     "@fungi.computer/watchdog": "0.4.3",
     "effect": "4.0.2",
     "pg": "8.23.0",
-    "@types/pg": "8.23.1"
+    "@types/pg": "8.23.1",
+    "aws4fetch": "1.0.20",
+    "jose": "6.2.11"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.6.1",

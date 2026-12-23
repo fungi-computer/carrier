@@ -222,7 +222,7 @@ const CarrierReceiptSummarySchema: Struct<{
   providerRejection: optional<
     Struct<{
       code: NonEmptyString;
-      class: Literals<readonly ["permanent", "temporary", "paused"]>;
+      class: Literals<readonly ["permanent", "temporary", "paused", "held"]>;
     }>
   >;
 }>;

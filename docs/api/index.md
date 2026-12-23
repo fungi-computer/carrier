@@ -80,6 +80,7 @@ Data.TaggedError("CarrierError").message;
 type Carrier = Readonly<{
   send: (submission) => Promise<Receipt>;
   get: (id) => Promise<Receipt | undefined>;
+  forget: (id) => Promise<void>;
   tick: () => Promise<void>;
   hasPendingWork: () => Promise<boolean>;
   nextRetentionAt: () => Promise<number | null>;
@@ -159,12 +160,14 @@ A recipient Message is distinct from its Email and provider request.
 ```ts
 type ProviderRejection = Readonly<{
   code: string;
-  class: "permanent" | "temporary" | "paused";
+  class: "permanent" | "temporary" | "paused" | "held";
 }>;
 ```
 
-A provider's definite refusal of a whole request: retryable, final, or `paused`
-when the provider sends nothing for this account, whoever it is to.
+A definite refusal of a whole request: retryable, final, or `paused` when the
+provider sends nothing for this account, whoever it is to. `held` is Carrier's
+own: the standing in front of the provider keeps this Email back, nobody was
+asked, and it waits without spending an attempt.
 
 ---
 
@@ -298,7 +301,7 @@ function createCarrier(options): Promise<Readonly<{
      providerMessageId?: string;
      providerRejection?: Readonly<{
         code: string;
-        class: ... | ... | ...;
+        class: ... | ... | ... | ...;
      }>;
      messages: readonly Readonly<{
         id: string;
@@ -331,6 +334,7 @@ function createCarrier(options): Promise<Readonly<{
      }>[];
    }>
     | undefined>;
+  forget: (id) => Promise<void>;
   tick: () => Promise<void>;
   hasPendingWork: () => Promise<boolean>;
   nextRetentionAt: () => Promise<number | null>;
@@ -360,16 +364,39 @@ store are unsupported. Native adapters supply their runtime ownership.
 `id`: `string`; `status`: \| `"expired"` \| `"rejected"` \| `"queued"` \|
 `"refused"` \| `"outcome_unknown"` \| `"dispatching"` \| `"provider_accepted"`
 \| `"superseded"`; `providerMessageId?`: `string`; `providerRejection?`:
-`Readonly`\<\{ `code`: `string`; `class`: ... \| ... \| ...; \}\>; `messages`:
-readonly `Readonly`\<\{ `id`: `string`; `recipient`: `string`; `roles`: readonly
-...[]; `status`: `"unconfirmed"`; \}\>[]; \}\>\>; `get`: (`id`) => `Promise`\<
-\| `Readonly`\<\{ `id`: `string`; `status`: \| `"expired"` \| `"rejected"` \|
-`"queued"` \| `"refused"` \| `"outcome_unknown"` \| `"dispatching"` \|
-`"provider_accepted"` \| `"superseded"`; `providerMessageId?`: `string`;
-`providerRejection?`: `Readonly`\<\{ `code`: ...; `class`: ...; \}\>;
-`messages`: readonly `Readonly`\<\{ `id`: ...; `recipient`: ...; `roles`: ...;
-`status`: ...; \}\>[]; \}\> \| `undefined`\>; `tick`: () => `Promise`\<`void`\>;
+`Readonly`\<\{ `code`: `string`; `class`: ... \| ... \| ... \| ...; \}\>;
+`messages`: readonly `Readonly`\<\{ `id`: `string`; `recipient`: `string`;
+`roles`: readonly ...[]; `status`: `"unconfirmed"`; \}\>[]; \}\>\>; `get`:
+(`id`) => `Promise`\< \| `Readonly`\<\{ `id`: `string`; `status`: \| `"expired"`
+\| `"rejected"` \| `"queued"` \| `"refused"` \| `"outcome_unknown"` \|
+`"dispatching"` \| `"provider_accepted"` \| `"superseded"`;
+`providerMessageId?`: `string`; `providerRejection?`: `Readonly`\<\{ `code`:
+...; `class`: ...; \}\>; `messages`: readonly `Readonly`\<\{ `id`: ...;
+`recipient`: ...; `roles`: ...; `status`: ...; \}\>[]; \}\> \| `undefined`\>;
+`forget`: (`id`) => `Promise`\<`void`\>; `tick`: () => `Promise`\<`void`\>;
 `hasPendingWork`: () => `Promise`\<`boolean`\>; `nextRetentionAt`: () =>
 `Promise`\<`number` \| `null`\>; `sendingPause`: () => `Promise`\< \|
 `Readonly`\<\{ `code`: `string`; `since`: `number`; `probeAt`: `number`; \}\> \|
 `null`\>; \}\>\>
+
+---
+
+### refuseReservedRecipients()
+
+```ts
+function refuseReservedRecipients(transport): (email) => Promise<SendEvidence>;
+```
+
+Refuse mail to reserved and test domains before `transport` sees it. Such an
+address can only bounce, and suppliers suspend accounts that bounce. Every
+supplier transport in this package already does this; wrap your own with it.
+
+#### Parameters
+
+| Parameter   | Type                                                      |
+| ----------- | --------------------------------------------------------- |
+| `transport` | (`email`) => `Promise`\<[`SendEvidence`](#sendevidence)\> |
+
+#### Returns
+
+(`email`) => `Promise`\<[`SendEvidence`](#sendevidence)\>

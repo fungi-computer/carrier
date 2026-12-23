@@ -1,4 +1,9 @@
 import { fromNodeSqlite } from "@fungi.computer/watchdog/node-sqlite";
+import {
+  createSesFeedback,
+  sesEmailTransport,
+} from "@fungi.computer/carrier/ses";
+import { createSqliteStanding } from "@fungi.computer/carrier/standing";
 import { createD1Post } from "@fungi.computer/carrier/post-d1";
 import { createPostgresPost } from "@fungi.computer/carrier/post-postgres";
 import assert from "node:assert/strict";
@@ -124,28 +129,74 @@ try {
   });
   assert.equal(portableCalls, 1);
 
+  // The native transport refuses reserved domains, so this one is not reserved.
+  const nativeEmail = { ...email, bcc: ["success@simulator.amazonses.com"] };
   const native = await createCloudflareCarrier({
     storage: nativeStore.storage,
     email: {
       send: async (envelope) => {
         nativeCalls++;
-        assert.deepEqual(envelope.bcc, email.bcc);
+        assert.deepEqual(envelope.bcc, nativeEmail.bcc);
         return { messageId: "native-receipt" };
       },
     },
   });
-  const accepted = await native.send(email);
+  const accepted = await native.send(nativeEmail);
   await native.alarm();
   const sent = await native.get(email.id);
   assert.equal(sent.status, "provider_accepted");
   assert.deepEqual(sent.messages, accepted.messages);
-  assert.deepEqual(await native.send(email), sent);
+  assert.deepEqual(await native.send(nativeEmail), sent);
   await native.alarm();
   assert.equal(nativeCalls, 1);
   // Nothing is pending, so the only wake left is the receipt's retention expiry.
   const retentionAlarm = await nativeStore.storage.getAlarm();
   assert.ok(Number.isInteger(retentionAlarm));
   assert.ok(retentionAlarm > Date.now());
+
+  // SES behind the standing: signed, asked once, and never a listed address.
+  const standing = createSqliteStanding({
+    storage,
+    proven: async () => false,
+  });
+  const requests = [];
+  const ses = standing.guard(
+    sesEmailTransport({
+      region: "us-east-1",
+      configurationSet: "transactional",
+      accessKeyId: "AKIDEXAMPLE",
+      secretAccessKey: "not-a-real-key",
+      fetch: async (url, init) => {
+        requests.push([String(url), new globalThis.Headers(init.headers)]);
+        return globalThis.Response.json({ MessageId: "ses-receipt" });
+      },
+    }),
+    { name: "ses", limits: { perDay: 150, perSecond: 1000 } },
+  );
+  const message = { ...email, bcc: ["success@simulator.amazonses.com"] };
+  assert.deepEqual(await ses(message), {
+    kind: "provider_accepted",
+    providerMessageId: "ses-receipt",
+  });
+  assert.equal(
+    requests[0][0],
+    "https://email.us-east-1.amazonaws.com/v2/email/outbound-emails",
+  );
+  assert.match(requests[0][1].get("authorization"), /^AWS4-HMAC-SHA256 /u);
+  assert.equal((await ses(email)).code, "E_RECIPIENT_NOT_ALLOWED");
+  assert.equal(await standing.suppression(message.bcc[0]), null);
+  assert.equal(requests.length, 1);
+  const closedDoor = createSesFeedback({
+    topicArn: "arn:aws:sns:us-east-1:123456789012:email-events",
+    standing,
+  });
+  const forged = await closedDoor(
+    new globalThis.Request("https://app.example.com/ses", {
+      method: "POST",
+      body: "{}",
+    }),
+  );
+  assert.equal(forged.status, 403);
 } finally {
   portableStore.close();
   nativeStore.close();

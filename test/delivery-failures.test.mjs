@@ -1,55 +1,8 @@
-import { fromNodeSqlite } from "@fungi.computer/watchdog/node-sqlite";
-import { DatabaseSync } from "node:sqlite";
-
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { createCloudflareCarrier } from "../src/cloudflare.js";
 import { carrierPolicy } from "../src/internal/policy.js";
-
-// Real in-memory SQLite and a stored alarm stand in for one Durable Object;
-// the native fixture qualifies the runtime itself.
-function durableObjectStorage() {
-  const database = new DatabaseSync(":memory:");
-  let alarm = null;
-  let depth = 0;
-  const atomic = (operation) => {
-    const name = `fixture_${depth++}`;
-    database.exec(`SAVEPOINT ${name}`);
-    const settle = (commit) => {
-      depth--;
-      if (!commit) database.exec(`ROLLBACK TO ${name}`);
-      database.exec(`RELEASE ${name}`);
-    };
-    try {
-      const result = operation();
-      if (result instanceof Promise)
-        return result.then(
-          (value) => (settle(true), value),
-          (error) => {
-            settle(false);
-            throw error;
-          },
-        );
-      settle(true);
-      return result;
-    } catch (error) {
-      settle(false);
-      throw error;
-    }
-  };
-  return {
-    ...fromNodeSqlite(database),
-    transaction: (operation) => atomic(operation),
-    getAlarm: async () => alarm,
-    setAlarm: async (when) => {
-      alarm = Number(when);
-    },
-    deleteAlarm: async () => {
-      alarm = null;
-    },
-    close: () => database.close(),
-  };
-}
+import { durableObjectStorage } from "./durable-storage.fixture.mjs";
 
 const providerError = (code) =>
   Object.assign(new Error(`Controlled provider refusal ${code}`), { code });
@@ -88,7 +41,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const submission = (id, to = "person@example.net") => ({
+const submission = (id, to = "person@simulator.amazonses.com") => ({
   id,
   from: "sender@example.com",
   to: [to],
@@ -207,7 +160,9 @@ it("finishes a permanent provider rejection without another invocation and logs 
     status: "rejected",
     attempt: 1,
   });
-  expect(JSON.stringify(logged.mock.calls)).not.toContain("person@example.net");
+  expect(JSON.stringify(logged.mock.calls)).not.toContain(
+    "person@simulator.amazonses.com",
+  );
 });
 
 it("rejects after the retry budget of temporary rejections is spent", async () => {
@@ -278,11 +233,13 @@ it("refuses a submission over the per-recipient cap without a provider attempt",
 
   // Address spelling does not escape the cap.
   const refused = await carrier.send(
-    submission("cap-over", " Person@Example.NET"),
+    submission("cap-over", " Person@Simulator.AmazonSES.com"),
   );
   expect(refused.status).toBe("refused");
   expect(
-    await carrier.send(submission("cap-over", " Person@Example.NET")),
+    await carrier.send(
+      submission("cap-over", " Person@Simulator.AmazonSES.com"),
+    ),
   ).toEqual(refused);
   expect(logged).toHaveBeenCalledExactlyOnceWith("Carrier delivery failed", {
     id: "cap-over",
@@ -296,7 +253,8 @@ it("refuses a submission over the per-recipient cap without a provider attempt",
 
   // Another recipient is unaffected, and the window rolls forward.
   expect(
-    (await carrier.send(submission("other-1", "other@example.net"))).status,
+    (await carrier.send(submission("other-1", "other@simulator.amazonses.com")))
+      .status,
   ).toBe("queued");
   vi.advanceTimersByTime(windowMs);
   expect((await carrier.send(submission("cap-later"))).status).toBe("queued");
@@ -350,7 +308,7 @@ it("keeps every Email while the account is paused and releases them after one ac
   const since = Date.now();
   replies = [paused(), paused()];
   for (const id of ["one", "two", "three"])
-    await carrier.send(submission(id, `${id}@example.net`));
+    await carrier.send(submission(id, `${id}@simulator.amazonses.com`));
   expect(await carrier.sendingPause()).toBeNull();
   await drainAll();
   // One refusal is enough: the provider never sees the other two.
@@ -385,9 +343,9 @@ it("outlasts the retry budget while paused, and never sends an Email past its ex
   const start = Date.now();
   const probes = carrierPolicy.retry.maxAttempts + 3;
   replies = Array.from({ length: probes }, paused);
-  await carrier.send(submission("keeps", "keeps@example.net"));
+  await carrier.send(submission("keeps", "keeps@simulator.amazonses.com"));
   await carrier.send({
-    ...submission("expires", "expires@example.net"),
+    ...submission("expires", "expires@simulator.amazonses.com"),
     sendBefore: start + probeIntervalMs + 1,
   });
   for (let probe = 0; probe < probes; probe++) {
@@ -409,7 +367,7 @@ it("does not let refused addresses use up the probes once mail works again", asy
   replies = [paused()];
   const bad = Array.from({ length: 10 }, (_, i) => `bad${i}`);
   for (const id of [...bad, "good"])
-    await carrier.send(submission(id, `${id}@example.net`));
+    await carrier.send(submission(id, `${id}@simulator.amazonses.com`));
   await drainAll();
   expect(calls).toBe(1);
 
@@ -437,7 +395,8 @@ it("keeps waiting mail, one offer per interval, while our own domain is refused"
   // The account comes back, but Cloudflare no longer accepts our domain.
   replies = [paused(), providerError(domain), providerError(domain)];
   const ids = ["one", "two", "three"];
-  for (const id of ids) await carrier.send(submission(id, `${id}@example.net`));
+  for (const id of ids)
+    await carrier.send(submission(id, `${id}@simulator.amazonses.com`));
   for (let probe = 0; probe < 3; probe++) {
     vi.setSystemTime(start + probe * probeIntervalMs);
     await drainAll();
@@ -463,7 +422,7 @@ it("keeps waiting mail, one offer per interval, while our own domain is refused"
 it("keeps the full interval when the edge refused the probe itself", async () => {
   const start = Date.now();
   replies = [paused()];
-  await carrier.send(submission("first", "first@example.net"));
+  await carrier.send(submission("first", "first@simulator.amazonses.com"));
   await drainAll();
   carrier = await createCloudflareCarrier({
     storage,
@@ -483,7 +442,7 @@ it("keeps the full interval when the edge refused the probe itself", async () =>
 
 it("keeps the pause and the queue across a restart", async () => {
   replies = [paused()];
-  await carrier.send(submission("first", "first@example.net"));
+  await carrier.send(submission("first", "first@simulator.amazonses.com"));
   await drainAll();
   carrier = await createCloudflareCarrier({
     storage,
@@ -492,10 +451,180 @@ it("keeps the pause and the queue across a restart", async () => {
       return { kind: "provider_accepted", providerMessageId: "resumed" };
     },
   });
-  await carrier.send(submission("second", "second@example.net"));
+  await carrier.send(submission("second", "second@simulator.amazonses.com"));
   await drainAll();
   expect(calls).toBe(1);
   vi.setSystemTime(Date.now() + probeIntervalMs);
   await drainAll();
   expect(calls).toBe(3);
+});
+
+const kept = (id) =>
+  JSON.stringify([
+    storage.sql.exec("SELECT * FROM carrier_emails WHERE id=?", id).toArray(),
+    storage.sql.exec("SELECT * FROM carrier_messages").toArray(),
+    storage.sql.exec("SELECT * FROM watchdog_jobs").toArray(),
+  ]);
+
+it("forgets the recipient of a sent Email and keeps the provider's id", async () => {
+  await carrier.send(submission("sent"));
+  await drain();
+  expect(kept("sent")).toContain("person@");
+  await carrier.forget("sent");
+  await carrier.forget("sent");
+  expect(kept("sent")).not.toContain("person@");
+  const receipt = await carrier.get("sent");
+  expect(receipt).toEqual({
+    id: "sent",
+    status: "provider_accepted",
+    providerMessageId: "provider-1",
+    messages: [],
+  });
+  // The same submission again sends nothing and brings nothing back.
+  expect(await carrier.send(submission("sent"))).toEqual(receipt);
+  await drain();
+  expect(calls).toBe(1);
+  expect(kept("sent")).not.toContain("person@");
+});
+
+it("supersedes a waiting Email before it forgets the recipient", async () => {
+  await carrier.send(submission("waiting"));
+  await carrier.send(submission("other", "other@simulator.amazonses.com"));
+  await carrier.forget("waiting");
+  await carrier.forget("never-sent");
+  expect(kept("waiting")).not.toContain("person@");
+  await drain();
+  await drain();
+  expect(calls).toBe(1);
+  expect(await carrier.get("waiting")).toEqual({
+    id: "waiting",
+    status: "superseded",
+    messages: [],
+  });
+  expect((await carrier.get("other")).messages).toHaveLength(1);
+});
+
+it.each([
+  ["accepted", undefined, "provider_accepted"],
+  ["refused for now", "E_RATE_LIMIT_EXCEEDED", "superseded"],
+  ["paused", "E_ACCOUNT_SUSPENDED", "superseded"],
+  ["refused for good", "E_VALIDATION_ERROR", "rejected"],
+  ["never answered", "E_DELIVERY_FAILED", "outcome_unknown"],
+])(
+  "forgets the recipient when an Email being handed over is %s",
+  async (_, code, status) => {
+    storage.close();
+    storage = durableObjectStorage();
+    let during;
+    carrier = await createCloudflareCarrier({
+      storage,
+      email: {
+        send: async () => {
+          calls++;
+          await carrier.forget("moving");
+          during = await carrier.get("moving");
+          if (code !== undefined) throw providerError(code);
+          return { messageId: "provider-moving" };
+        },
+      },
+    });
+    await carrier.send(submission("moving"));
+    await drain();
+    // Not taken away under a send that is under way.
+    expect(during).toMatchObject({
+      status: "dispatching",
+      messages: [{ recipient: "person@simulator.amazonses.com" }],
+    });
+    expect(await carrier.get("moving")).toMatchObject({ status, messages: [] });
+    expect(kept("moving")).not.toContain("person@");
+    vi.advanceTimersByTime(carrierPolicy.pause.probeIntervalMs);
+    await drain();
+    expect(calls).toBe(1);
+  },
+);
+
+it("forgets the recipient when nobody could be asked for the hand-over", async () => {
+  storage.close();
+  storage = durableObjectStorage();
+  carrier = await createCloudflareCarrier({
+    storage,
+    transport: async () => {
+      calls++;
+      await carrier.forget("moving");
+      return {
+        kind: "provider_rejected",
+        class: "held",
+        code: "E_NEW_ADDRESS_HELD",
+      };
+    },
+  });
+  await carrier.send(submission("moving"));
+  await drain();
+  expect(await carrier.get("moving")).toMatchObject({
+    status: "superseded",
+    messages: [],
+  });
+  expect(kept("moving")).not.toContain("person@");
+  vi.advanceTimersByTime(carrierPolicy.held.retryMs);
+  await drain();
+  expect(calls).toBe(1);
+});
+
+it("forgets the recipient of a hand-over that a restart cut off", async () => {
+  storage.close();
+  storage = durableObjectStorage();
+  let entered;
+  const handed = new Promise((resolve) => {
+    entered = resolve;
+  });
+  const open = (send) => createCloudflareCarrier({ storage, email: { send } });
+  carrier = await open(() => {
+    entered();
+    return new Promise(() => undefined);
+  });
+  await carrier.send(submission("cut"));
+  void carrier.alarm();
+  await handed;
+  await carrier.forget("cut");
+  expect(kept("cut")).toContain("person@");
+  // The process is gone; the next one finds the Email half handed over.
+  carrier = await open(async () => {
+    calls++;
+    return { messageId: "again" };
+  });
+  await drain();
+  await drain();
+  expect(calls).toBe(0);
+  expect(await carrier.get("cut")).toEqual({
+    id: "cut",
+    status: "outcome_unknown",
+    messages: [],
+  });
+  expect(kept("cut")).not.toContain("person@");
+});
+
+it("offers waiting mail oldest first once a pause ends", async () => {
+  replies = [providerError("E_ACCOUNT_SUSPENDED")];
+  const order = ["z-first", "m-second", "a-third"];
+  for (const id of order) {
+    await carrier.send(submission(id, `${id}@simulator.amazonses.com`));
+    vi.setSystemTime(Date.now() + 1_000);
+  }
+  await carrier.alarm();
+  expect(calls).toBe(1);
+  const accepted = [];
+  for (let wake = 0; wake < 12; wake++) {
+    vi.setSystemTime(Date.now() + carrierPolicy.pause.probeIntervalMs);
+    const before = calls;
+    await carrier.alarm();
+    // Never a burst: at most one Email leaves per wake.
+    expect(calls - before).toBeLessThanOrEqual(1);
+    for (const id of order)
+      if (
+        !accepted.includes(id) &&
+        (await carrier.get(id)).status === "provider_accepted"
+      )
+        accepted.push(id);
+  }
+  expect(accepted).toEqual(order);
 });

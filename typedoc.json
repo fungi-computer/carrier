@@ -8,6 +8,10 @@
     "src/post.ts",
     "src/inspection.ts",
     "src/cloudflare.ts",
+    "src/ses.ts",
+    "src/standing.ts",
+    "src/standing-d1.ts",
+    "src/standing-postgres.ts",
     "src/post-d1.ts",
     "src/post-postgres.ts"
   ],

@@ -10,6 +10,17 @@ import {
   createCloudflareCarrier,
   type CloudflareCarrierOptions,
 } from "@fungi.computer/carrier/cloudflare";
+import {
+  createSesFeedback,
+  sesEmailTransport,
+  type SesFeedbackOutcome,
+} from "@fungi.computer/carrier/ses";
+import {
+  createSqliteStanding,
+  type EmailFeedback,
+} from "@fungi.computer/carrier/standing";
+import { createD1Standing } from "@fungi.computer/carrier/standing-d1";
+import { createPostgresStanding } from "@fungi.computer/carrier/standing-postgres";
 import { createCarrier as createEmailCarrier } from "@fungi.computer/carrier/email";
 import { createPost, definePostRoute } from "@fungi.computer/carrier/post";
 import * as Schema from "effect/Schema";
@@ -46,6 +57,8 @@ post.send({
   event: { text: "hello" },
 });
 void createEmailCarrier;
+void createD1Standing;
+void createPostgresStanding;
 
 declare const portableOptions: Options;
 const deliveryInspection = createDeliveryInspection(
@@ -57,6 +70,26 @@ const postPage: PostInspectionPage = deliveryInspection.post({
   limit: 1,
 });
 void emailPage;
+
+const standing = createSqliteStanding({ storage: portableOptions.storage });
+const sesTransport: Options["transport"] = standing.guard(
+  sesEmailTransport({
+    region: "us-east-1",
+    configurationSet: "transactional",
+    accessKeyId: "id",
+    secretAccessKey: "secret",
+  }),
+  { name: "ses", limits: { perDay: 150, perSecond: 0.8 } },
+);
+void sesTransport;
+const receive: (request: Request) => Promise<Response> = createSesFeedback({
+  topicArn: "arn:aws:sns:us-east-1:123456789012:email-events",
+  standing,
+  observe: (outcome: SesFeedbackOutcome) => void outcome.kind,
+});
+void receive;
+declare const feedback: EmailFeedback;
+void standing.record(feedback);
 void postPage;
 declare const alternateStorage: CloudflareCarrierOptions["storage"];
 declare const nativeOptions: Extract<

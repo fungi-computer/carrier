@@ -1,5 +1,17 @@
 # @fungi.computer/carrier
 
+## 0.5.0
+
+### Minor Changes
+
+- Changes since 0.4.0:
+
+  - feat(carrier): forget the recipient of an email before its receipt expires
+  - fix(carrier): count people, not messages, before holding or stopping mail
+  - feat(carrier): hold mail to new addresses before stopping all mail
+  - feat(carrier): send through Amazon SES and keep a suppression list for any
+    supplier
+
 ## 0.4.0
 
 ### Minor Changes

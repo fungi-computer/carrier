@@ -20,6 +20,7 @@ import {
   type Submission as CarrierSubmission,
 } from "./contracts.js";
 import { carrierPolicy } from "./policy.js";
+import { recipientKey } from "./recipients.js";
 import { CarrierStatusSchema, RejectionClassSchema } from "./receipt-schema.js";
 
 const ids = defineIdFamily({
@@ -68,7 +69,11 @@ const rowColumns =
   "id,content,fingerprint,status,job_id,provider_id,attempts,retry_at,error_code,error_class";
 const decodeRow = Schema.decodeUnknownSync(Row);
 const decodeRepairRow = Schema.decodeUnknownSync(
-  Row.mapFields(Struct.pick(["id", "job_id", "status", "retry_at"])),
+  Schema.Struct({
+    ...Row.mapFields(Struct.pick(["id", "job_id", "status", "retry_at"]))
+      .fields,
+    accepted_at: Schema.Number,
+  }),
 );
 const decodeId = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }));
 const MessageRow = Schema.Struct({
@@ -102,8 +107,6 @@ const decodePause = Schema.decodeUnknownSync(
   }),
 );
 const decodeEvidence = Schema.decodeUnknownSync(Evidence);
-/** Recipient identity for the per-recipient cap; the envelope keeps its spelling. */
-const recipientKey = (recipient: string) => recipient.trim().toLowerCase();
 /** One structured line per failed or refused delivery; never content or addresses. */
 const logFailure = (
   fields: Readonly<{
@@ -127,7 +130,11 @@ export function openOwner(options: Options) {
   const sql = options.storage.sql;
   let watchdog: WatchdogRuntimeEffect;
   let ticking = false;
-  let repairCursor = "";
+  // Emails that let an older one go first, once each: an older Email whose
+  // source stays unavailable must not hold up the rest.
+  const gaveWay = new Set<string>();
+  const repairStart = { acceptedAt: -1, id: "" };
+  let repairCursor = repairStart;
   const readRow = (id: string) => {
     const row = sql
       .exec(`SELECT ${rowColumns} FROM carrier_emails WHERE id=?`, id)
@@ -187,6 +194,7 @@ export function openOwner(options: Options) {
     status: Receipt["status"],
     providerId: string | null = null,
   ) => {
+    gaveWay.delete(id);
     sql.exec(
       "UPDATE carrier_emails SET status=?,provider_id=?,content=NULL,retry_at=NULL,terminal_at=? WHERE id=?",
       status,
@@ -194,6 +202,17 @@ export function openOwner(options: Options) {
       options.now(),
       id,
     );
+    // The provider's id stays, so later feedback still finds this Email.
+    if (isForgotten(id))
+      sql.exec("DELETE FROM carrier_messages WHERE email_id=?", id);
+  };
+  const isForgotten = (id: string) =>
+    sql
+      .exec("SELECT 1 FROM carrier_emails WHERE id=? AND forgotten=1", id)
+      .toArray().length !== 0;
+  /** Call where a dispatched Email would wait for another try. */
+  const supersedeForgotten = (id: string) => {
+    if (isForgotten(id)) finish(id, "superseded");
   };
   /** The probe was refused for itself; those waiting for the next one move up. */
   const offerNextSoon = () => {
@@ -206,6 +225,20 @@ export function openOwner(options: Options) {
       probeAt,
       pause.probeAt,
     );
+  };
+  /** After a pause, jobs that never ran sit ahead of older ones that did. */
+  const givesWay = (id: string) => {
+    if (gaveWay.has(id)) return false;
+    const older = sql
+      .exec(
+        "SELECT o.id FROM carrier_emails o JOIN carrier_emails e ON (o.accepted_at,o.id)<(e.accepted_at,e.id) WHERE e.id=? AND o.status='queued' AND (o.retry_at IS NULL OR o.retry_at<=?) LIMIT 1",
+        id,
+        options.now(),
+      )
+      .toArray();
+    if (older.length === 0) return false;
+    gaveWay.add(id);
+    return true;
   };
   const retryDelay = (attempt: number) =>
     Math.min(
@@ -253,6 +286,9 @@ export function openOwner(options: Options) {
         }),
       );
       if (held) return { kind: "failed" as const };
+      // Repair then enqueues both, oldest first.
+      if (yield* sync(() => givesWay(row.id)))
+        return { kind: "failed" as const };
       const canSend = options.canSend;
       const current =
         canSend === undefined ? true : yield* promise(() => canSend(row.id));
@@ -344,6 +380,7 @@ export function openOwner(options: Options) {
               probeAt,
               row.id,
             );
+            supersedeForgotten(row.id);
           });
         });
         logFailure({
@@ -351,6 +388,24 @@ export function openOwner(options: Options) {
           class: "paused",
           cause: evidence.code,
           status: "queued",
+        });
+        return { kind: "failed" as const };
+      }
+      if (evidence.class === "held") {
+        // Nobody was asked. It keeps its content and attempts, and the others
+        // go on. The transport's own log says why; this is no failed delivery.
+        yield* sync(() => {
+          options.storage.transactionSync(() => {
+            sql.exec(
+              "UPDATE carrier_emails SET status='queued',error_code=?,error_class=?,retry_at=? WHERE id=?",
+              evidence.code,
+              evidence.class,
+              options.now() + carrierPolicy.held.retryMs,
+              row.id,
+            );
+            supersedeForgotten(row.id);
+            offerNextSoon();
+          });
         });
         return { kind: "failed" as const };
       }
@@ -369,13 +424,14 @@ export function openOwner(options: Options) {
             evidence.class,
             row.id,
           );
-          if (retry)
+          if (retry) {
             sql.exec(
               "UPDATE carrier_emails SET status='queued',retry_at=? WHERE id=?",
               options.now() + retryDelay(attempt),
               row.id,
             );
-          else {
+            supersedeForgotten(row.id);
+          } else {
             finish(row.id, "rejected");
             // An edge in front of the provider refused it: nobody was asked.
             if (!evidence.code.startsWith("E_EDGE_")) offerNextSoon();
@@ -400,8 +456,9 @@ export function openOwner(options: Options) {
           "CREATE TABLE IF NOT EXISTS carrier_emails (id TEXT PRIMARY KEY,content TEXT,fingerprint TEXT NOT NULL,status TEXT NOT NULL,job_id TEXT NOT NULL UNIQUE,provider_id TEXT,accepted_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,retry_at INTEGER,error_code TEXT,error_class TEXT) STRICT",
         );
         sql.exec(
-          "CREATE INDEX IF NOT EXISTS carrier_emails_open ON carrier_emails(id) WHERE status IN ('queued','dispatching')",
+          "CREATE INDEX IF NOT EXISTS carrier_emails_waiting ON carrier_emails(accepted_at,id) WHERE status IN ('queued','dispatching')",
         );
+        sql.exec("DROP INDEX IF EXISTS carrier_emails_open");
         sql.exec(
           "CREATE TABLE IF NOT EXISTS carrier_pause (id INTEGER PRIMARY KEY CHECK(id=1),code TEXT NOT NULL,since INTEGER NOT NULL,probe_at INTEGER NOT NULL) STRICT",
         );
@@ -414,6 +471,10 @@ export function openOwner(options: Options) {
             options.now(),
           );
         }
+        if (!columns.some((column) => column.name === "forgotten"))
+          sql.exec(
+            "ALTER TABLE carrier_emails ADD COLUMN forgotten INTEGER NOT NULL DEFAULT 0",
+          );
         sql.exec(
           "CREATE INDEX IF NOT EXISTS carrier_emails_terminal ON carrier_emails(terminal_at,id) WHERE status IN ('provider_accepted','outcome_unknown','rejected','refused','expired','superseded')",
         );
@@ -569,12 +630,28 @@ export function openOwner(options: Options) {
       return accepted;
     });
 
+  const forget = (id: string) =>
+    promise(() =>
+      options.host.commit(() => {
+        options.storage.transactionSync(() => {
+          const status = readRow(id)?.status;
+          if (status === undefined) return;
+          sql.exec("UPDATE carrier_emails SET forgotten=1 WHERE id=?", id);
+          if (status === "queued") finish(id, "superseded");
+          // One being handed over needs its recipients until that ends.
+          else if (status !== "dispatching")
+            sql.exec("DELETE FROM carrier_messages WHERE email_id=?", id);
+        });
+      }),
+    );
+
   const repair = Effect.gen(function* () {
     const rows = yield* sync(() =>
       sql
         .exec(
-          "SELECT id,job_id,status,retry_at FROM carrier_emails WHERE status IN ('queued','dispatching') AND id>? ORDER BY id LIMIT 64",
-          repairCursor,
+          "SELECT id,job_id,status,retry_at,accepted_at FROM carrier_emails WHERE status IN ('queued','dispatching') AND (accepted_at,id)>(?,?) ORDER BY accepted_at,id LIMIT 64",
+          repairCursor.acceptedAt,
+          repairCursor.id,
         )
         .toArray()
         .map((row) => decodeRepairRow(row)),
@@ -619,7 +696,10 @@ export function openOwner(options: Options) {
         });
     }
     const last = rows.at(-1);
-    repairCursor = rows.length === 64 && last !== undefined ? last.id : "";
+    repairCursor =
+      rows.length === 64 && last !== undefined
+        ? { acceptedAt: last.accepted_at, id: last.id }
+        : repairStart;
   });
   const prune = sync(() => {
     options.storage.transactionSync(() => {
@@ -678,6 +758,7 @@ export function openOwner(options: Options) {
   return {
     initialize,
     send,
+    forget,
     tick,
     nextRetentionAt,
     sendingPause: sync(readPause),

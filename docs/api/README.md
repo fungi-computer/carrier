@@ -8,12 +8,16 @@
 
 ## Modules
 
-| Module                            | Description |
-| --------------------------------- | ----------- |
-| [cloudflare](cloudflare.md)       | -           |
-| [email](email.md)                 | -           |
-| [index](index.md)                 | -           |
-| [inspection](inspection.md)       | -           |
-| [post-d1](post-d1.md)             | -           |
-| [post-postgres](post-postgres.md) | -           |
-| [post](post.md)                   | -           |
+| Module                                    | Description |
+| ----------------------------------------- | ----------- |
+| [cloudflare](cloudflare.md)               | -           |
+| [email](email.md)                         | -           |
+| [index](index.md)                         | -           |
+| [inspection](inspection.md)               | -           |
+| [post-d1](post-d1.md)                     | -           |
+| [post-postgres](post-postgres.md)         | -           |
+| [post](post.md)                           | -           |
+| [ses](ses.md)                             | -           |
+| [standing-d1](standing-d1.md)             | -           |
+| [standing-postgres](standing-postgres.md) | -           |
+| [standing](standing.md)                   | -           |

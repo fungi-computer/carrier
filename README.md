@@ -81,6 +81,15 @@ Post sends inside your own transaction. See [Post](#post).
 
 See Operator inspection.
 
+### Send through Amazon SES
+
+See [Amazon SES](https://docs.fungi.computer/carrier/examples/#amazon-ses).
+
+### Stop writing to addresses that bounce
+
+See
+[Standing with the provider](https://docs.fungi.computer/carrier/examples/#standing-with-the-provider).
+
 ### Use another provider or database
 
 See Another provider and
@@ -193,6 +202,22 @@ binding's documented error `code`. A whole-request refusal before acceptance is
 The receipt's `providerRejection` carries the last code and class.
 `E_DELIVERY_FAILED`, undocumented codes and exceptions without a code stay
 `outcome_unknown`, because some recipients may already have been accepted.
+
+**Forgetting a recipient.** `forget(emailId)` deletes the recipient Messages of
+one Email before the 30 days are over, for someone who asked to be left alone. A
+queued Email is `superseded` first, content included. An Email being handed to
+the provider keeps its recipients until that ends, and is then not tried again.
+The receipt stays with an empty `messages` list, and so does its
+`providerMessageId`, so a later bounce or complaint can still be matched. Its
+fingerprint also stays, a SHA-256 of the whole submission, so replaying the ID
+still sends nothing.
+
+**Addresses nobody can have.** The Cloudflare and SES transports refuse reserved
+domains (`example.com`, `.test`, `.invalid`, `localhost` and the like) with
+`E_RECIPIENT_NOT_ALLOWED`, before the provider is asked. Mail to them always
+bounces, and bounces are what get a sending account suspended. Wrap a transport
+of your own in `refuseReservedRecipients` for the same rule. To try real
+sending, use an address you own or the provider's own simulator.
 
 **Per-recipient cap.** Each Carrier store accepts a bounded number of Emails per
 normalized recipient address in a rolling window. Emails that never reached the
@@ -375,8 +400,9 @@ envelopes first, so an overlapping retry cannot leave an orphaned job.
 ## API reference
 
 The generated reference is in [docs/api](docs/api/README.md). It has one page
-per entrypoint: the Email root and `email`, `cloudflare`, `inspection`, `post`,
-`post-d1` and `post-postgres`.
+per entrypoint: the Email root and `email`, `cloudflare`, `ses`, `standing`,
+`standing-d1`, `standing-postgres`, `inspection`, `post`, `post-d1` and
+`post-postgres`.
 
 ## Examples and checks
 
@@ -427,9 +453,9 @@ const mailbox = env.MAILBOX.getByName("team-example");
 const receipt = await mailbox.send({
   id: "welcome:user-123:v1",
   from: { email: "hello@example.com", name: "Example" },
-  to: ["alice@example.net", "bob@example.net"],
-  cc: ["host@example.net"],
-  bcc: ["archive@example.net"],
+  to: [alice.email, bob.email],
+  cc: [host.email],
+  bcc: [archive.email],
   subject: "Welcome",
   text: "Your account is ready.",
   headers: { "List-Unsubscribe": "<https://example.com/unsubscribe/token>" },
@@ -456,6 +482,101 @@ const carrier = await createCloudflareCarrier({
   transport: sendWithConfiguredProvider,
 });
 ```
+
+### Amazon SES
+
+`sesEmailTransport` calls the SES v2 `SendEmail` API over HTTPS, signed with
+Signature Version 4. It needs no AWS SDK, runs in a Worker and in Node, and asks
+once: a lost answer is `outcome_unknown`, never a second request. Use a key that
+may only call `ses:SendEmail`.
+
+```ts
+import { createCloudflareCarrier } from "@fungi.computer/carrier/cloudflare";
+import {
+  createSesFeedback,
+  sesEmailTransport,
+} from "@fungi.computer/carrier/ses";
+import { createSqliteStanding } from "@fungi.computer/carrier/standing";
+
+const standing = createSqliteStanding({
+  storage: ctx.storage,
+  // Has the owner of this address ever used a code or link we sent to it?
+  proven: (address) => accounts.hasProven(address),
+});
+
+const carrier = await createCloudflareCarrier({
+  storage: ctx.storage,
+  transport: standing.guard(
+    sesEmailTransport({
+      region: "us-east-1",
+      configurationSet: "transactional",
+      accessKeyId: env.SES_ACCESS_KEY_ID,
+      secretAccessKey: env.SES_SECRET_ACCESS_KEY,
+    }),
+    // Stay below what Amazon granted. A new account has 200 a day, 1 a second.
+    { name: "ses", limits: { perDay: 150, perSecond: 0.8 } },
+  ),
+});
+
+// Mount this on a public POST route.
+const feedback = createSesFeedback({
+  topicArn: "arn:aws:sns:us-east-1:123456789012:email-events",
+  standing,
+});
+const response = await feedback(request);
+```
+
+In AWS, give the configuration set an event destination that publishes bounces
+and complaints to that SNS topic, then subscribe the route to the topic over
+HTTPS. `createSesFeedback` checks Amazon's signature and the topic, confirms the
+subscription of that topic only, and answers 503 when it could not store an
+event, so SNS sends it again. A repeated event counts once.
+
+An account that is paused, still in the SES sandbox, out of its daily quota or
+missing its sender identity is a `paused` rejection with its own code
+(`E_SENDING_PAUSED`, `E_ACCOUNT_SANDBOX`, `E_DAILY_LIMIT_EXCEEDED`,
+`E_SENDER_NOT_VERIFIED`), so nothing queued is lost.
+
+### Standing with the provider
+
+A provider suspends an account whose mail bounces or is reported as spam.
+`createSqliteStanding` keeps what protects it, for any transport. D1 and
+PostgreSQL have `createD1Standing` and `createPostgresStanding`; apply
+`standingD1Schema` or `standingPostgresSchema` in your own migrations.
+
+- `guard(transport, supplier)` asks before each send. An address that bounced
+  for good or reported spam is refused with `E_RECIPIENT_SUPPRESSED`, through
+  every supplier that shares the store. `limits` spread sends out and cap a
+  rolling day.
+- `proven(address)` is your answer to "did mail to this address ever work?",
+  such as a sign-in with a code from it. Anybody can type an address that
+  bounces, so Carrier treats all others as new. New addresses get at most half
+  the daily limit together, and 5 Emails a day each (`E_NEW_ADDRESS_REPEATED`).
+- `record(feedback)` takes a bounce or complaint from any provider. Only the
+  first one for an address counts, so nobody can add them up on their own.
+- At 3 addresses that bounced and 1.5%, or 2 that complained and 0.08%, of the
+  week's recipients, `record` and `status` say `warned`. Nothing waits yet.
+- At 15 and 3%, or 5 and 0.5%, mail to new addresses is held
+  (`E_NEW_ADDRESS_HELD`) and mail to proven ones goes on. The hold ends when the
+  share falls below that, or with `resume(supplier, by)`.
+- Only proven addresses can stop all mail (`E_SENDING_STOPPED`): 10 of them that
+  bounced and 5%, or 5 that complained and 0.5%, of the week's mail to them.
+  Only `resume(supplier, by)` starts it again, so somebody looks first.
+- `resume` starts the count again, so earlier events do not hold mail at once.
+- `newAddresses(supplier)` says whether mail to a new address goes out now. Show
+  it to everybody alike: a different answer would show who is known to you.
+- `suppression(address)` says why an address is listed. `release(address, by)`
+  takes it off. Both `release` and `resume` are written to a log.
+- `status(supplier)` returns the counts, for an operator or an alert.
+
+A `held` rejection is Carrier's own: nobody was asked. The Email stays queued,
+is tried again every minute, and spends no attempt. Mail that waits for its turn
+under `perSecond` (`E_SENDING_PACED`) and mail over the new addresses' share of
+the day (`E_NEW_ADDRESS_LIMIT`, `E_NEW_ADDRESS_REPEATED`) are held the same way.
+Do not show anybody the code of one Email: it would say who is known to you.
+
+After a pause Carrier offers waiting mail oldest first, drops what has passed
+its `sendBefore`, and asks `canSend` again for each.
 
 ### Operator inspection
 

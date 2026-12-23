@@ -1,8 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { resolve } from "node:path";
-import { Pool } from "pg";
 import { beforeAll, afterAll, it, expect, vi } from "vitest";
 import * as Schema from "effect/Schema";
 import {
@@ -15,84 +10,26 @@ import {
   postPostgresSchema,
 } from "../src/post-postgres.js";
 import { definePostRoute } from "../src/post.js";
+import { startPostgres } from "./postgres.fixture.js";
 import {
   sqlPostLaws,
   type Fixture,
   type SqlPostRetry,
 } from "./sql-post-laws.fixture.js";
 
-const pg = process.env.BOTANICAL_TEST_POSTGRES_ROOT ?? "/";
-const bin = resolve(pg, "usr/lib/postgresql/16/bin");
-let directory: string | undefined;
-let socketDirectory: string | undefined;
-let pool: Pool | undefined;
-
-const poolErrors: Error[] = [];
-
+let postgres: ReturnType<typeof startPostgres> | undefined;
 beforeAll(() => {
-  const scratch = resolve("../../.botanical/carrier-post");
-  mkdirSync(scratch, { recursive: true });
-  directory = mkdtempSync(`${scratch}/pg-`);
-  execFileSync(
-    `${bin}/initdb`,
-    [
-      "-D",
-      `${directory}/data`,
-      "-L",
-      resolve(pg, "usr/share/postgresql/16"),
-      "-U",
-      "postgres",
-      "--auth=trust",
-    ],
-    { stdio: "ignore", timeout: 20_000 },
-  );
-  socketDirectory = mkdtempSync(resolve(tmpdir(), "carrier-post-"));
-  execFileSync(
-    `${bin}/pg_ctl`,
-    [
-      "-D",
-      `${directory}/data`,
-      "-l",
-      `${directory}/server.log`,
-      "-o",
-      `-h '' -k ${socketDirectory}`,
-      "-w",
-      "start",
-    ],
-    { stdio: "ignore", timeout: 20_000 },
-  );
-  pool = new Pool({
-    host: socketDirectory,
-    user: "postgres",
-    database: "postgres",
-  });
-  // Record, never ignore: an idle client dying is a test failure.
-  pool.on("error", (error) => poolErrors.push(error));
+  postgres = startPostgres();
 }, 30_000);
-afterAll(async () => {
-  if (directory === undefined) return;
-  try {
-    // End every client before the server goes away, so none is killed (57P01).
-    await pool?.end();
-    if (existsSync(`${directory}/data/postmaster.pid`))
-      execFileSync(
-        `${bin}/pg_ctl`,
-        ["-D", `${directory}/data`, "-m", "fast", "-w", "stop"],
-        { stdio: "ignore", timeout: 20_000 },
-      );
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-    if (socketDirectory !== undefined)
-      rmSync(socketDirectory, { recursive: true, force: true });
-  }
-  const [firstError] = poolErrors;
-  if (firstError !== undefined) throw firstError;
-});
+afterAll(() => postgres?.stop());
+const runningPool = () => {
+  if (postgres === undefined)
+    throw new Error("Postgres fixture was not started");
+  return postgres.pool;
+};
 
 const openFixture = async (retry?: SqlPostRetry): Promise<Fixture> => {
-  const database = pool;
-  if (database === undefined)
-    throw new Error("Postgres fixture was not started");
+  const database = runningPool();
   await database.query(
     "DROP TABLE IF EXISTS producer_facts,carrier_post_rows,watchdog_jobs CASCADE",
   );
@@ -239,7 +176,7 @@ sqlPostLaws(openFixture);
 
 it("checks a burst of independent queues without a scan per message", async () => {
   await openFixture();
-  if (pool === undefined) throw new Error("Postgres fixture was not started");
+  const pool = runningPool();
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -281,7 +218,7 @@ it("checks a burst of independent queues without a scan per message", async () =
 
 it("skips a locked queue head without letting its follower jump ahead", async () => {
   const f = await openFixture();
-  if (pool === undefined) throw new Error("Postgres fixture was not started");
+  const pool = runningPool();
   const lock = await pool.connect();
   try {
     await f.commit({
@@ -322,7 +259,7 @@ it("skips a locked queue head without letting its follower jump ahead", async ()
 
 it("serializes erasure with requeue of the same charged job", async () => {
   const f = await openFixture();
-  if (pool === undefined) throw new Error("Postgres fixture was not started");
+  const pool = runningPool();
   const database = pool;
   await f.commit({
     key: "racing",

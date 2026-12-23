@@ -8,6 +8,7 @@ import type { WatchdogSqliteOwner } from "@fungi.computer/watchdog";
 
 import { createCarrier, type Carrier, type Options } from "./index.js";
 import { sendCloudflareEmail } from "./internal/cloudflare-send.js";
+import { refuseReservedRecipients } from "./internal/recipients.js";
 
 /** Native SQLite and alarms; the Cloudflare adapter owns their atomic composition. */
 export type CloudflareCarrierStorage = WatchdogSqliteOwner &
@@ -33,7 +34,10 @@ export type CloudflareCarrierOptions = Readonly<{
   );
 
 /** Ordinary submission operations and the native Durable Object alarm door. */
-export type CloudflareCarrier = Pick<Carrier, "send" | "get" | "sendingPause"> &
+export type CloudflareCarrier = Pick<
+  Carrier,
+  "send" | "get" | "forget" | "sendingPause"
+> &
   Readonly<{
     /** Forward the Durable Object's native alarm to dispatch and rearm pending work. */
     alarm: () => Promise<void>;
@@ -95,6 +99,7 @@ export async function createCloudflareCarrier(
   return {
     send: carrier.send,
     get: carrier.get,
+    forget: carrier.forget,
     sendingPause: carrier.sendingPause,
     alarm: () => wakes.fire(),
   };
@@ -102,12 +107,13 @@ export async function createCloudflareCarrier(
 
 /**
  * The native binding as a Carrier transport. Exported so a host that holds the
- * binding elsewhere (the Hub's Cloudflare edge) classifies sends identically.
+ * binding elsewhere classifies sends identically. Mail to a reserved or test
+ * domain is refused here, before the binding sees it.
  */
 export function cloudflareEmailTransport(
   binding: SendEmail,
 ): Options["transport"] {
-  return ({ to, cc, bcc, ...content }) => {
+  return refuseReservedRecipients(({ to, cc, bcc, ...content }) => {
     const envelope: Partial<EmailMessageBuilder> & typeof content = {
       ...content,
     };
@@ -122,5 +128,5 @@ export function cloudflareEmailTransport(
       return sendCloudflareEmail(binding, { ...envelope, bcc: [...bcc] });
     // Submission decoding rejects an absent recipient envelope before persistence.
     return Promise.resolve({ kind: "outcome_unknown" as const });
-  };
+  });
 }

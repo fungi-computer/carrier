@@ -30,12 +30,14 @@ export type Message = Readonly<{
 }>;
 
 /**
- * A provider's definite refusal of a whole request: retryable, final, or
- * `paused` when the provider sends nothing for this account, whoever it is to.
+ * A definite refusal of a whole request: retryable, final, or `paused` when the
+ * provider sends nothing for this account, whoever it is to. `held` is
+ * Carrier's own: the standing in front of the provider keeps this Email back,
+ * nobody was asked, and it waits without spending an attempt.
  */
 export type ProviderRejection = Readonly<{
   code: string;
-  class: "permanent" | "temporary" | "paused";
+  class: "permanent" | "temporary" | "paused" | "held";
 }>;
 
 /**

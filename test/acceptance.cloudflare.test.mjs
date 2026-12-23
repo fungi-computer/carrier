@@ -18,7 +18,7 @@ async function expectRpcRejection(operation, message) {
 const ordinary = () => ({
   id: globalThis.crypto.randomUUID(),
   from: "sender@example.com",
-  bcc: ["private@example.net"],
+  bcc: ["private@simulator.amazonses.com"],
   subject: "Ordinary email",
   text: "No fictional invitation expiry or validity required.",
   headers: { "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
@@ -95,9 +95,9 @@ it("accepts once, keeps recipient identities across instance eviction, and drain
     id: "invitation-outbox-1",
     sendBefore: Date.now() + 60_000,
     from: { email: "sender@example.com", name: "Example" },
-    to: ["first@example.net", "second@example.net"],
-    cc: ["copy@example.net"],
-    bcc: ["private@example.net"],
+    to: ["first@simulator.amazonses.com", "second@simulator.amazonses.com"],
+    cc: ["copy@simulator.amazonses.com"],
+    bcc: ["private@simulator.amazonses.com"],
     subject: "Invitation",
     text: "Controlled invitation content",
   };
@@ -283,11 +283,11 @@ it("retains one recipient Message identity across repeated visible and blind rol
   const email = {
     ...ordinary(),
     to: [
-      { email: "shared@example.net", name: "Visible Name" },
-      "shared@example.net",
+      { email: "shared@simulator.amazonses.com", name: "Visible Name" },
+      "shared@simulator.amazonses.com",
     ],
-    cc: ["shared@example.net"],
-    bcc: ["private@example.net", "shared@example.net"],
+    cc: ["shared@simulator.amazonses.com"],
+    bcc: ["private@simulator.amazonses.com", "shared@simulator.amazonses.com"],
   };
   const accepted = await owner.send(email);
   expect(accepted.messages).toHaveLength(2);
@@ -299,11 +299,15 @@ it("retains one recipient Message identity across repeated visible and blind rol
     })),
   ).toEqual([
     {
-      recipient: "shared@example.net",
+      recipient: "shared@simulator.amazonses.com",
       roles: ["to", "cc", "bcc"],
       status: "unconfirmed",
     },
-    { recipient: "private@example.net", roles: ["bcc"], status: "unconfirmed" },
+    {
+      recipient: "private@simulator.amazonses.com",
+      roles: ["bcc"],
+      status: "unconfirmed",
+    },
   ]);
   await runDurableObjectAlarm(owner);
   const sent = await owner.get(email.id);

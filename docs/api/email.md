@@ -16,6 +16,12 @@ Re-exports [CarrierError](index.md#carriererror)
 
 ---
 
+### refuseReservedRecipients
+
+Re-exports [refuseReservedRecipients](index.md#refusereservedrecipients)
+
+---
+
 ### CarrierStatusSchema
 
 Re-exports [CarrierStatusSchema](index.md#carrierstatusschema)

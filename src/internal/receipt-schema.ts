@@ -12,9 +12,13 @@ export const CarrierStatusSchema = Schema.Literals([
   "superseded",
 ]);
 
-/** Whether a provider refusal is final, worth retrying, or a stop on the account. */
+/**
+ * Whether a refusal is final, worth retrying, a stop on the account, or
+ * Carrier's own decision to keep the Email back for now.
+ */
 export const RejectionClassSchema = Schema.Literals([
   "permanent",
   "temporary",
   "paused",
+  "held",
 ]);
