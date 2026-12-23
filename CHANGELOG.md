@@ -1,5 +1,13 @@
 # @fungi.computer/carrier
 
+## 0.5.1
+
+### Patch Changes
+
+- Changes since 0.5.0:
+
+  - perf(carrier): start the settled post purge from the retired posts
+
 ## 0.5.0
 
 ### Minor Changes

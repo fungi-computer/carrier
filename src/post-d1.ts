@@ -124,8 +124,10 @@ export function purgeD1SettledPost(
 ): readonly D1PostErasureStatement[] {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
     throw new RangeError("Settled Post purge limit must be between 1 and 1000");
-  const selected = `SELECT p.post_key FROM carrier_post_rows p
-    JOIN (${source.text}) AS retired ON retired.post_key=p.post_key
+  // CROSS JOIN makes SQLite start from the few retired posts. It would read every
+  // envelope of the table instead, and compare each with every retired one.
+  const selected = `SELECT p.post_key FROM (${source.text}) AS retired
+    CROSS JOIN carrier_post_rows p ON p.post_key=retired.post_key
     WHERE p.state IN ('delivered','dead') AND p.settled_at IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM watchdog_jobs j WHERE j.job_id=p.job_id AND j.state<>'settled')
       AND NOT EXISTS(SELECT 1 FROM carrier_post_rows other WHERE other.job_id=p.job_id AND other.post_key<>p.post_key)

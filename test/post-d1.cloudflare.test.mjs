@@ -257,6 +257,64 @@ it("purges bounded terminal D1 receipts and settled jobs while live and shared j
   ).toThrow(RangeError);
 });
 
+it("purges only the selected settled posts, and never reads all of them to find those", async () => {
+  await open();
+  const db = env.POST_DB;
+  await db.prepare("CREATE TABLE retired (id TEXT PRIMARY KEY)").run();
+  for (const [id, state, settledAt, jobState, retired] of [
+    ["delivered", "delivered", 1, "settled", true],
+    ["dead", "dead", 1, "settled", true],
+    ["without-job", "delivered", 1, undefined, true],
+    ["open", "pending", null, "queued", true],
+    ["undelivered", "delivered", 1, "queued", true],
+    ["unsettled", "delivered", null, "settled", true],
+    ["foreign", "delivered", 1, "settled", false],
+  ]) {
+    if (jobState !== undefined)
+      await db
+        .prepare(
+          "INSERT INTO watchdog_jobs(job_id,queue_name,lane,priority,payload_json,state,outcome) VALUES(?,'q','post',0,'{}',?,?)",
+        )
+        .bind(id, jobState, jobState === "settled" ? "completed" : null)
+        .run();
+    await db
+      .prepare(
+        "INSERT INTO carrier_post_rows(post_key,envelope_json,queue_name,job_id,state,settled_at) VALUES(?,'{}','q',?,?,?)",
+      )
+      .bind(id, id, state, settledAt)
+      .run();
+    if (retired)
+      await db.prepare("INSERT INTO retired(id) VALUES(?)").bind(id).run();
+  }
+  const purge = purgeD1SettledPost({
+    text: "SELECT id AS post_key FROM retired",
+    values: [],
+  });
+  const plans = await Promise.all(
+    purge.map(({ text, values }) =>
+      db
+        .prepare(`EXPLAIN QUERY PLAN ${text}`)
+        .bind(...values)
+        .all(),
+    ),
+  );
+  const steps = plans.flatMap(({ results }) => results.map((r) => r.detail));
+  expect(
+    steps.filter((step) => /^SCAN (?:p|carrier_post_rows)\b/u.test(step)),
+  ).toEqual([]);
+  await db.batch(
+    purge.map(({ text, values }) => db.prepare(text).bind(...values)),
+  );
+  const left = async (table, key) =>
+    (
+      await db.prepare(`SELECT ${key} AS id FROM ${table} ORDER BY id`).all()
+    ).results.map(({ id }) => id);
+  const kept = ["foreign", "open", "undelivered", "unsettled"];
+  expect(await left("carrier_post_rows", "post_key")).toEqual(kept);
+  expect(await left("watchdog_jobs", "job_id")).toEqual(kept);
+  await db.prepare("DROP TABLE retired").run();
+});
+
 it("uses a bounded default page when a D1 host retires settled receipts", async () => {
   await open();
   const db = env.POST_DB;
