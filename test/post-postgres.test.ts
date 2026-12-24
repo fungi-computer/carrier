@@ -1,3 +1,4 @@
+import { hangLimits } from "../../../tooling/repository/scripts/test-limits.mjs";
 import { beforeAll, afterAll, it, expect, vi } from "vitest";
 import * as Schema from "effect/Schema";
 import {
@@ -284,7 +285,7 @@ it("serializes erasure with requeue of the same charged job", async () => {
         );
         expect(waiting.rowCount).toBe(1);
       },
-      { timeout: 3000 },
+      { timeout: hangLimits.expect.poll.timeout },
     );
     erasure = f.purge("racing");
     await vi.waitFor(
@@ -294,7 +295,7 @@ it("serializes erasure with requeue of the same charged job", async () => {
         );
         expect(waiting.rowCount).toBe(1);
       },
-      { timeout: 3000 },
+      { timeout: hangLimits.expect.poll.timeout },
     );
   } finally {
     await barrier.query("SELECT pg_advisory_unlock(918237)");
