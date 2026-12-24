@@ -10,7 +10,7 @@ import { standingLaws } from "./standing-laws.fixture.js";
 let postgres: ReturnType<typeof startPostgres> | undefined;
 beforeAll(() => {
   postgres = startPostgres();
-}, 30_000);
+});
 afterAll(() => postgres?.stop());
 
 async function database() {

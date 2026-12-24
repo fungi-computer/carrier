@@ -1,5 +1,12 @@
 # @fungi.computer/carrier
 
+## 0.5.2
+
+### Patch Changes
+
+- Updated dependencies
+  - @fungi.computer/watchdog@0.4.4
+
 ## 0.5.1
 
 ### Patch Changes

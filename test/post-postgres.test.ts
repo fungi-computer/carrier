@@ -20,7 +20,7 @@ import {
 let postgres: ReturnType<typeof startPostgres> | undefined;
 beforeAll(() => {
   postgres = startPostgres();
-}, 30_000);
+});
 afterAll(() => postgres?.stop());
 const runningPool = () => {
   if (postgres === undefined)

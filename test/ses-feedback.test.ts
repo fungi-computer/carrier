@@ -30,7 +30,7 @@ let door: (request: Request) => Promise<Response>;
 
 beforeAll(async () => {
   amazon = await fakeAmazon();
-}, 30_000);
+});
 afterAll(() => amazon.close());
 beforeEach(() => {
   amazon.confirmations.length = 0;

@@ -13,7 +13,7 @@ import {
 let amazon: FakeAmazon;
 beforeAll(async () => {
   amazon = await fakeAmazon();
-}, 30_000);
+});
 afterAll(() => amazon.close());
 beforeEach(() => {
   amazon.calls.length = 0;

@@ -30,7 +30,7 @@ let delivered;
 
 beforeAll(async () => {
   amazon = await fakeAmazon();
-}, 30_000);
+});
 afterAll(() => amazon.close());
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });

@@ -44,5 +44,5 @@ for (const [name, expected] of [
     } finally {
       await rm(temporary, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 }
