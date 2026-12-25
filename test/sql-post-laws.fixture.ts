@@ -33,6 +33,7 @@ export type Fixture = Readonly<{
   counts: () => Promise<readonly number[]>;
   clock: { now: number };
   deliveries: string[];
+  exhausted: Readonly<{ envelope: PostEnvelope; attempts: number }>[];
   receiver: { run: () => Promise<PostDeliveryResult> };
   close: () => Promise<void>;
 }>;
@@ -95,6 +96,29 @@ export function sqlPostLaws(open: (retry?: SqlPostRetry) => Promise<Fixture>) {
     }
   });
 
+  it("reports exhaustion once after the last attempt, never while a retry waits", async () => {
+    const f = await open({ maxAttempts: 2, baseDelayMs: 17, maxDelayMs: 45 });
+    try {
+      f.receiver.run = () => Promise.reject(new Error("receiver unavailable"));
+      await f.commit(envelope());
+      await f.watchdog.tick();
+      expect(f.exhausted).toEqual([]);
+      f.clock.now += 17;
+      await Promise.all([f.watchdog.tick(), f.reopen().watchdog.tick()]);
+      expect(await f.post.read("one")).toMatchObject({
+        state: "dead",
+        reason: "exhausted",
+        attempts: 2,
+      });
+      expect(f.exhausted).toEqual([{ envelope: envelope(), attempts: 2 }]);
+      f.clock.now += 1_000_000;
+      await f.reopen().watchdog.tick();
+      expect(f.exhausted).toHaveLength(1);
+    } finally {
+      await f.close();
+    }
+  });
+
   it("retains the final charged delivery when its receipt crosses the receiver fence", async () => {
     const f = await open({ maxAttempts: 1, baseDelayMs: 17, maxDelayMs: 45 });
     try {
@@ -116,6 +140,7 @@ export function sqlPostLaws(open: (retry?: SqlPostRetry) => Promise<Fixture>) {
         attempts: 1,
       });
       expect(f.deliveries).toEqual(["one"]);
+      expect(f.exhausted).toEqual([{ envelope: envelope(), attempts: 1 }]);
     } finally {
       await f.close();
     }
@@ -523,6 +548,7 @@ export function sqlPostLaws(open: (retry?: SqlPostRetry) => Promise<Fixture>) {
         reason: "refused",
         attempts: 1,
       });
+      expect(f.exhausted).toEqual([]);
       f.clock.now += 1_000_000;
 
       expect(await f.watchdog.tick()).toEqual({ status: "no_ready" });

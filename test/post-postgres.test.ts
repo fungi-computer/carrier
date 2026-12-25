@@ -39,6 +39,7 @@ const openFixture = async (retry?: SqlPostRetry): Promise<Fixture> => {
   await database.query("CREATE TABLE producer_facts (id SERIAL PRIMARY KEY)");
   const clock = { now: Date.UTC(2026, 9, 3) };
   const deliveries: string[] = [];
+  const exhausted: Fixture["exhausted"] = [];
   const receiver = {
     run: (): Promise<"accepted"> => Promise.resolve("accepted"),
   };
@@ -70,6 +71,12 @@ const openFixture = async (retry?: SqlPostRetry): Promise<Fixture> => {
       database,
       watchdog,
       routes,
+      onExhausted: (
+        envelope: Parameters<Fixture["commit"]>[0],
+        attempts: number,
+      ) => {
+        exhausted.push({ envelope, attempts });
+      },
       now: () => clock.now,
     };
     const post = createPostgresPost(
@@ -117,6 +124,7 @@ const openFixture = async (retry?: SqlPostRetry): Promise<Fixture> => {
     reopen,
     clock,
     deliveries,
+    exhausted,
     receiver,
     close: () => Promise.resolve(),
     commit: async (envelope, fail = false) => {

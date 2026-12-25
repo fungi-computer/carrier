@@ -366,12 +366,26 @@ Post also prunes settled Watchdog jobs in its own `post` lane: its transactional
 delivery projection has already consumed those results. Other lanes and their
 consumer cursors are untouched. A full cleanup batch arms another wake.
 
+### Complete copies
+
+Some events are each a complete copy of the producer's state, so a newer one
+makes the older ones pointless. Give such a route `covered(address, event)`: it
+answers whether a copy at least as new was already **delivered** to that
+address. Post asks right before each attempt, in the producer's transaction, and
+settles a covered event as delivered without preparing or sending it.
+
+Record the delivered version in `onDelivered`, which commits with the receipt,
+and let `prepare` read the newest state. The first delivery then carries the
+newest copy and covers what was queued behind it. Until it has arrived, every
+queued event stays pending, so a failure or a restart loses nothing.
+
 ## Post transactions on D1 and PostgreSQL
 
 `@fungi.computer/carrier/post-d1` and `/post-postgres` bind the ordinary Post
 address and event registry to Watchdog's database adapters. These relational
 adapters use the same Watchdog attempt owner and do not support route deadlines
-or `attemptLeaseMs`; a route that sets the lease is refused too. Constructing
+or covered events (`reason: "relational-covered-unsupported"`), or
+`attemptLeaseMs`; a route that sets the lease is refused too. Constructing
 either adapter with a route that sets `deadlineMs` throws `PostError` with
 `reason: "relational-deadline-unsupported"` before database access. Use
 SQLite-backed Post for deadline routes. Apply `postD1Schema` or
@@ -397,6 +411,12 @@ persists it with terminal settlement and exposes it on the delivered receipt or
 dead letter. That is how an email producer can record provider acceptance while
 minting credentials only during delivery. These async adapters reject
 synchronous SQLite receipt hooks rather than run them outside a transaction.
+
+The optional `onExhausted(envelope, attempts)` observer runs after SQL Post
+commits an exhausted dead letter, not on a waiting retry, accepted delivery or
+permanent refusal. It receives the producer envelope, not prepared credentials.
+Use it for bounded diagnostics, selecting non-private fields rather than logging
+an address or payload. It does not change delivery or retry policy.
 
 `purgeD1Post` and `purgePostgresPost` return parameterized statements selected
 by trusted producer SQL yielding `queue_name`. Compose all of them in the same

@@ -17,8 +17,8 @@ Post rejected an unknown route, conflicting key, unsupported policy or store.
 #### Extends
 
 - `YieldableError`\<`this`\> & `object` & `Readonly`\<\{ `message`: `string`;
-  `reason?`: `"relational-deadline-unsupported"` \| `"pre-scheduler-store"`;
-  \}\>
+  `reason?`: \| `"relational-deadline-unsupported"` \|
+  `"relational-covered-unsupported"` \| `"pre-scheduler-store"`; \}\>
 
 #### Constructors
 
@@ -30,10 +30,10 @@ new PostError(message, reason?): PostError;
 
 ###### Parameters
 
-| Parameter | Type                                                           |
-| --------- | -------------------------------------------------------------- |
-| `message` | `string`                                                       |
-| `reason?` | `"relational-deadline-unsupported"` \| `"pre-scheduler-store"` |
+| Parameter | Type                                                                                                    |
+| --------- | ------------------------------------------------------------------------------------------------------- |
+| `message` | `string`                                                                                                |
+| `reason?` | \| `"relational-deadline-unsupported"` \| `"relational-covered-unsupported"` \| `"pre-scheduler-store"` |
 
 ###### Returns
 
@@ -44,7 +44,10 @@ new PostError(message, reason?): PostError;
 ```ts
 Data.TaggedError("PostError")<{
   readonly message: string;
-  readonly reason?: "relational-deadline-unsupported" | "pre-scheduler-store";
+  readonly reason?:
+    | "relational-deadline-unsupported"
+    | "relational-covered-unsupported"
+    | "pre-scheduler-store";
 }>.constructor
 ```
 
@@ -53,7 +56,10 @@ Data.TaggedError("PostError")<{
 ##### reason?
 
 ```ts
-readonly optional reason?: "relational-deadline-unsupported" | "pre-scheduler-store";
+readonly optional reason?:
+  | "relational-deadline-unsupported"
+  | "relational-covered-unsupported"
+  | "pre-scheduler-store";
 ```
 
 ###### Inherited from
@@ -140,6 +146,7 @@ type PostRoute<A, E, D, AI, EI, DI> = Readonly<{
   address: Schema.Codec<A, AI>;
   event: Schema.Codec<E, EI>;
   name: (address) => string;
+  covered?: (address, event) => boolean;
   namespace: Readonly<{
      getByName: (name) => Readonly<{
         deliver: (envelope) => Promise<PostDeliveryResult>;
@@ -190,6 +197,7 @@ type PostRegistryRoute = Readonly<{
   encodeEnvelope: (envelope) => PostEnvelope;
   parseDelivery: (envelope) => PostEnvelope;
   prepareEnvelope?: (envelope, signal) => Promise<PostEnvelope>;
+  coveredEnvelope?: (envelope) => boolean;
   recordDelivered?: (envelope) => void;
   nameOf: (envelope) => string;
   namespace: PostRoute<never, never>["namespace"];
@@ -387,6 +395,7 @@ function definePostRoute<A, E, AI, EI>(route): PostRoute<A, E, E, AI, EI, EI> & 
      address: unknown;
      event: unknown;
   }>;
+  coveredEnvelope?: (envelope) => boolean;
   recordDelivered?: (envelope) => void;
   nameOf: (envelope) => string;
   namespace: Readonly<{
@@ -412,9 +421,9 @@ Preserve each route's inferred address and event types in a registry.
 
 ##### Parameters
 
-| Parameter | Type                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `route`   | `Readonly`\<\{ `addressKind`: `string`; `deadlineMs?`: `number`; `attemptLeaseMs?`: `number`; `address`: `Codec`\<`A`, `AI`\>; `event`: `Codec`\<`E`, `EI`\>; `name`: (`address`) => `string`; `namespace`: `Readonly`\<\{ `getByName`: (`name`) => `Readonly`\<\{ `deliver`: (`envelope`) => `Promise`\<[`PostDeliveryResult`](#postdeliveryresult)\>; \}\>; \}\>; \}\> & `Readonly`\<\{ `prepare?`: `undefined`; `onDelivered?`: (`address`, `event`) => `void`; `onCursor?`: (`address`, `event`, `cursor`) => `void`; `onRefused?`: (`address`, `event`) => `void`; \}\> |
+| Parameter | Type                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `route`   | `Readonly`\<\{ `addressKind`: `string`; `deadlineMs?`: `number`; `attemptLeaseMs?`: `number`; `address`: `Codec`\<`A`, `AI`\>; `event`: `Codec`\<`E`, `EI`\>; `name`: (`address`) => `string`; `covered?`: (`address`, `event`) => `boolean`; `namespace`: `Readonly`\<\{ `getByName`: (`name`) => `Readonly`\<\{ `deliver`: (`envelope`) => `Promise`\<[`PostDeliveryResult`](#postdeliveryresult)\>; \}\>; \}\>; \}\> & `Readonly`\<\{ `prepare?`: `undefined`; `onDelivered?`: (`address`, `event`) => `void`; `onCursor?`: (`address`, `event`, `cursor`) => `void`; `onRefused?`: (`address`, `event`) => `void`; \}\> |
 
 ##### Returns
 
@@ -424,11 +433,12 @@ Preserve each route's inferred address and event types in a registry.
 `event`: `Codec`\<`unknown`, `unknown`\>; `encodeEnvelope`: (`envelope`) =>
 `object`; `parseDelivery`: (`envelope`) => `object`; `prepareEnvelope?`:
 (`envelope`, `signal`) => `Promise`\<\{ `key`: `string`; `kind`: `string`;
-`address`: `unknown`; `event`: `unknown`; \}\>; `recordDelivered?`: (`envelope`)
-=> `void`; `nameOf`: (`envelope`) => `string`; `namespace`: `Readonly`\<\{
-`getByName`: (`name`) => `Readonly`\<\{ `deliver`: (`envelope`) =>
-`Promise`\<...\>; \}\>; \}\>; `recordCursor?`: (`envelope`, `cursor`) => `void`;
-`recordRefused?`: (`envelope`) => `void`; \}\>, `"address"` \| `"event"`\>
+`address`: `unknown`; `event`: `unknown`; \}\>; `coveredEnvelope?`: (`envelope`)
+=> `boolean`; `recordDelivered?`: (`envelope`) => `void`; `nameOf`: (`envelope`)
+=> `string`; `namespace`: `Readonly`\<\{ `getByName`: (`name`) => `Readonly`\<\{
+`deliver`: (`envelope`) => `Promise`\<...\>; \}\>; \}\>; `recordCursor?`:
+(`envelope`, `cursor`) => `void`; `recordRefused?`: (`envelope`) => `void`;
+\}\>, `"address"` \| `"event"`\>
 
 #### Call Signature
 
@@ -447,6 +457,7 @@ function definePostRoute<A, E, D, AI, EI, DI>(route): PostRoute<A, E, D, AI, EI,
      address: unknown;
      event: unknown;
   }>;
+  coveredEnvelope?: (envelope) => boolean;
   recordDelivered?: (envelope) => void;
   nameOf: (envelope) => string;
   namespace: Readonly<{
@@ -474,9 +485,9 @@ Preserve each route's inferred address and event types in a registry.
 
 ##### Parameters
 
-| Parameter | Type                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `route`   | `Readonly`\<\{ `addressKind`: `string`; `deadlineMs?`: `number`; `attemptLeaseMs?`: `number`; `address`: `Codec`\<`A`, `AI`\>; `event`: `Codec`\<`E`, `EI`\>; `name`: (`address`) => `string`; `namespace`: `Readonly`\<\{ `getByName`: (`name`) => `Readonly`\<\{ `deliver`: (`envelope`) => `Promise`\<[`PostDeliveryResult`](#postdeliveryresult)\>; \}\>; \}\>; \}\> & `Readonly`\<\{ `prepare`: `Readonly`\<\{ `event`: `Schema.Codec`\<`D`, `DI`\>; `run`: (`address`, `intent`, `signal`) => `Promise`\<`D`\>; \}\>; `onDelivered?`: (`address`, `event`) => `void`; `onCursor?`: (`address`, `event`, `cursor`) => `void`; `onRefused?`: (`address`, `event`) => `void`; \}\> |
+| Parameter | Type                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `route`   | `Readonly`\<\{ `addressKind`: `string`; `deadlineMs?`: `number`; `attemptLeaseMs?`: `number`; `address`: `Codec`\<`A`, `AI`\>; `event`: `Codec`\<`E`, `EI`\>; `name`: (`address`) => `string`; `covered?`: (`address`, `event`) => `boolean`; `namespace`: `Readonly`\<\{ `getByName`: (`name`) => `Readonly`\<\{ `deliver`: (`envelope`) => `Promise`\<[`PostDeliveryResult`](#postdeliveryresult)\>; \}\>; \}\>; \}\> & `Readonly`\<\{ `prepare`: `Readonly`\<\{ `event`: `Schema.Codec`\<`D`, `DI`\>; `run`: (`address`, `intent`, `signal`) => `Promise`\<`D`\>; \}\>; `onDelivered?`: (`address`, `event`) => `void`; `onCursor?`: (`address`, `event`, `cursor`) => `void`; `onRefused?`: (`address`, `event`) => `void`; \}\> |
 
 ##### Returns
 
@@ -486,11 +497,12 @@ Preserve each route's inferred address and event types in a registry.
 `event`: `Codec`\<`unknown`, `unknown`\>; `encodeEnvelope`: (`envelope`) =>
 `object`; `parseDelivery`: (`envelope`) => `object`; `prepareEnvelope?`:
 (`envelope`, `signal`) => `Promise`\<\{ `key`: `string`; `kind`: `string`;
-`address`: `unknown`; `event`: `unknown`; \}\>; `recordDelivered?`: (`envelope`)
-=> `void`; `nameOf`: (`envelope`) => `string`; `namespace`: `Readonly`\<\{
-`getByName`: (`name`) => `Readonly`\<\{ `deliver`: (`envelope`) =>
-`Promise`\<...\>; \}\>; \}\>; `recordCursor?`: (`envelope`, `cursor`) => `void`;
-`recordRefused?`: (`envelope`) => `void`; \}\>, `"address"` \| `"event"`\>
+`address`: `unknown`; `event`: `unknown`; \}\>; `coveredEnvelope?`: (`envelope`)
+=> `boolean`; `recordDelivered?`: (`envelope`) => `void`; `nameOf`: (`envelope`)
+=> `string`; `namespace`: `Readonly`\<\{ `getByName`: (`name`) => `Readonly`\<\{
+`deliver`: (`envelope`) => `Promise`\<...\>; \}\>; \}\>; `recordCursor?`:
+(`envelope`, `cursor`) => `void`; `recordRefused?`: (`envelope`) => `void`;
+\}\>, `"address"` \| `"event"`\>
 
 ---
 
@@ -504,9 +516,9 @@ Decode at both persisted and DO boundaries with the route's Effect Schema.
 
 #### Type Parameters
 
-| Type Parameter                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `R` _extends_ `Record`\<`string`, `Readonly`\<\{ `addressKind`: `string`; `deadlineMs?`: `number`; `attemptLeaseMs?`: `number`; `address`: `Codec`\<`unknown`, `unknown`\>; `event`: `Codec`\<`unknown`, `unknown`\>; `encodeEnvelope`: (`envelope`) => `object`; `parseDelivery`: (`envelope`) => `object`; `prepareEnvelope?`: (`envelope`, `signal`) => `Promise`\<\{ `key`: `string`; `kind`: `string`; `address`: `unknown`; `event`: `unknown`; \}\>; `recordDelivered?`: (`envelope`) => `void`; `nameOf`: (`envelope`) => `string`; `namespace`: `Readonly`\<\{ `getByName`: (`name`) => `Readonly`\<\{ `deliver`: (`envelope`) => `Promise`\<[`PostDeliveryResult`](#postdeliveryresult)\>; \}\>; \}\>; `recordCursor?`: (`envelope`, `cursor`) => `void`; `recordRefused?`: (`envelope`) => `void`; \}\>\> |
+| Type Parameter                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `R` _extends_ `Record`\<`string`, `Readonly`\<\{ `addressKind`: `string`; `deadlineMs?`: `number`; `attemptLeaseMs?`: `number`; `address`: `Codec`\<`unknown`, `unknown`\>; `event`: `Codec`\<`unknown`, `unknown`\>; `encodeEnvelope`: (`envelope`) => `object`; `parseDelivery`: (`envelope`) => `object`; `prepareEnvelope?`: (`envelope`, `signal`) => `Promise`\<\{ `key`: `string`; `kind`: `string`; `address`: `unknown`; `event`: `unknown`; \}\>; `coveredEnvelope?`: (`envelope`) => `boolean`; `recordDelivered?`: (`envelope`) => `void`; `nameOf`: (`envelope`) => `string`; `namespace`: `Readonly`\<\{ `getByName`: (`name`) => `Readonly`\<\{ `deliver`: (`envelope`) => `Promise`\<[`PostDeliveryResult`](#postdeliveryresult)\>; \}\>; \}\>; `recordCursor?`: (`envelope`, `cursor`) => `void`; `recordRefused?`: (`envelope`) => `void`; \}\>\> |
 
 #### Parameters
 

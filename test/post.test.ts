@@ -756,6 +756,32 @@ it("refuses deadline routes on relational Post adapters with a typed reason", ()
   );
 });
 
+it("refuses covered routes on relational Post adapters with a typed reason", () => {
+  const route = definePostRoute({
+    addressKind: "team",
+    address,
+    event,
+    name: (to) => to.teamId,
+    covered: () => false,
+    namespace: {
+      getByName: () => ({
+        deliver: () => Promise.resolve("accepted"),
+      }),
+    },
+  });
+  expect(() =>
+    openSqlPost(
+      { query: () => Promise.resolve([]) },
+      { routes: { team: route }, now: () => 100 },
+    ),
+  ).toThrow(
+    expect.objectContaining({
+      _tag: PostError.name,
+      reason: "relational-covered-unsupported",
+    }),
+  );
+});
+
 it("times out a hung receiver, preserves its retry, and lets the next recipient run", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   vi.setSystemTime(100);

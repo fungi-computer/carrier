@@ -113,6 +113,13 @@ export type PostRoute<A, E, D = E, AI = A, EI = E, DI = EI> = Readonly<{
   event: Schema.Codec<E, EI>;
   /** Stable Durable Object name for one address. */
   name: (address: A) => string;
+  /**
+   * For events that are each a complete copy: whether a copy at least as new
+   * as this one was already delivered to this address. A covered event settles
+   * as delivered without being prepared or sent. Asked in the producer's
+   * transaction, right before the attempt; relational adapters reject it.
+   */
+  covered?: ((address: A, event: E) => boolean) | undefined;
   /** Durable Object namespace for this kind. */
   namespace: Readonly<{
     /** Obtain the addressed Durable Object. */
@@ -183,6 +190,8 @@ export type PostRegistryRoute = Readonly<{
   prepareEnvelope?:
     | ((envelope: PostEnvelope, signal: AbortSignal) => Promise<PostEnvelope>)
     | undefined;
+  /** Whether a delivered copy already covers this complete copy. */
+  coveredEnvelope?: ((envelope: PostEnvelope) => boolean) | undefined;
   /** Acknowledge producer domain state in the receipt transaction. */
   recordDelivered?: ((envelope: PostEnvelope) => void) | undefined;
   /** Decode the address and return its stable Durable Object name. */
@@ -260,7 +269,7 @@ export function definePostRoute<A, E, D = E, AI = A, EI = E, DI = EI>(
     route.prepare === undefined
       ? receiptOperations(route.address, route.event, route)
       : receiptOperations(route.address, route.prepare.event, route);
-  const prepare = route.prepare;
+  const { prepare, covered } = route;
   if (route.deadlineMs !== undefined)
     Schema.decodeUnknownSync(
       Schema.Int.check(
@@ -286,6 +295,14 @@ export function definePostRoute<A, E, D = E, AI = A, EI = E, DI = EI>(
               ),
             ),
           }),
+    coveredEnvelope:
+      covered === undefined
+        ? undefined
+        : (envelope) =>
+            covered(
+              Schema.decodeUnknownSync(route.address)(envelope.address),
+              Schema.decodeUnknownSync(route.event)(envelope.event),
+            ),
     encodeEnvelope: (envelope) => ({
       ...envelope,
       address: Schema.encodeUnknownSync(route.address)(envelope.address),
@@ -691,6 +708,10 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
       if (current === undefined) throw new PostError("delivery row is missing");
       if (current.state !== "pending" || current.jobId !== job.jobId)
         return undefined;
+      if (routeFor(current.envelope).coveredEnvelope?.(current.envelope)) {
+        finish(postKey, current, { state: "delivered" }, reservation.count);
+        return undefined;
+      }
       if (reservation.status === "exhausted") {
         finish(
           postKey,

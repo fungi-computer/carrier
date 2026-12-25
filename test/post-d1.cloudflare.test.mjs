@@ -27,6 +27,7 @@ async function open(retry) {
     .run();
   const clock = { now: 1_000 };
   const deliveries = [];
+  const exhausted = [];
   const receiver = { run: () => Promise.resolve("accepted") };
   const routes = {
     account: definePostRoute({
@@ -56,6 +57,9 @@ async function open(retry) {
       database,
       watchdog,
       routes,
+      onExhausted: (envelope, attempts) => {
+        exhausted.push({ envelope, attempts });
+      },
       now: () => clock.now,
     };
     const post = createD1Post(
@@ -93,6 +97,7 @@ async function open(retry) {
     reopen,
     clock,
     deliveries,
+    exhausted,
     receiver,
     close: () => Promise.resolve(),
     commit: async (envelope, fail = false) => {

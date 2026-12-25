@@ -1,5 +1,21 @@
 # @fungi.computer/carrier
 
+## 0.5.5
+
+### Patch Changes
+
+- Changes since 0.5.4:
+
+  - perf(hub): send an Agent its App connections once, not after every change
+  - fix(billing): alert when hooks exhaust delivery attempts
+
+- Updated dependencies
+- Updated dependencies
+- Updated dependencies
+  - @fungi.computer/almanac@0.2.5
+  - @fungi.computer/cairn@0.1.3
+  - @fungi.computer/watchdog@0.5.1
+
 ## 0.5.4
 
 ### Patch Changes

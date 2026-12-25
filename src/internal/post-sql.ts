@@ -53,6 +53,9 @@ export type SqlPostOptions<R extends Record<string, PostRegistryRoute>> =
     routes: R;
     /** Optional bounded, redacted family diagnostic; never persist raw provider errors. */
     failureDetail?: (cause: unknown) => string;
+    /** Diagnostics after an exhausted receipt commits; never a retry decision.
+     * Receives the producer envelope, not prepared credentials. */
+    onExhausted?: (envelope: PostEnvelope, attempts: number) => void;
     /** Family policy may tighten the twenty-attempt Post ceiling. */
     retry?: Readonly<{
       maxAttempts: number;
@@ -198,6 +201,15 @@ export function openSqlPost<R extends Record<string, PostRegistryRoute>>(
     );
   if (
     Object.values(options.routes).some(
+      (route) => route.coveredEnvelope !== undefined,
+    )
+  )
+    throw new PostError(
+      "relational Post adapters do not support covered events",
+      "relational-covered-unsupported",
+    );
+  if (
+    Object.values(options.routes).some(
       (route) => route.attemptLeaseMs !== undefined,
     )
   )
@@ -291,6 +303,10 @@ export function openSqlPost<R extends Record<string, PostRegistryRoute>>(
         );
         if (settled.length !== 1)
           throw new PostError("receipt was not committed");
+        options.onExhausted?.(
+          Schema.decodeUnknownSync(EnvelopeJson)(current.envelope_json),
+          reservation.count,
+        );
         return { kind: "completed" };
       }
       const raw = (
@@ -344,6 +360,8 @@ export function openSqlPost<R extends Record<string, PostRegistryRoute>>(
       );
       if (settled.length !== 1)
         throw new PostError("receipt was not committed");
+      if (disposition.state === "dead" && disposition.reason === "exhausted")
+        options.onExhausted?.(attempt.envelope, reservation.count);
       return { kind: disposition.state === "pending" ? "retry" : "completed" };
     },
   };
