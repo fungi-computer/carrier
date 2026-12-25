@@ -823,6 +823,148 @@ it("times out a hung receiver, preserves its retry, and lets the next recipient 
   expect(post.read("hung")).toEqual({ state: "delivered" });
 });
 
+it("runs one attempt at a time for a receiver that works longer than a try waits", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(100);
+  const fixture = sqliteFixture();
+  const answers: {
+    accept: () => void;
+    fail: () => void;
+  }[] = [];
+  const failures: number[] = [];
+  const open = () =>
+    openPost({
+      routes: {
+        app: definePostRoute({
+          addressKind: "app",
+          address,
+          event,
+          attemptLeaseMs: 100_000,
+          name: (to) => to.teamId,
+          namespace: {
+            getByName: () => ({
+              deliver: () =>
+                new Promise<"accepted">((resolve, reject) => {
+                  answers.push({
+                    accept: () => {
+                      resolve("accepted");
+                    },
+                    fail: () => {
+                      reject(new Error("offline"));
+                    },
+                  });
+                }),
+            }),
+          },
+        }),
+      },
+      owner: fixture.owner,
+      now: Date.now,
+      scheduleWake: () => Promise.resolve(),
+      onFailure: (_kind, attempt) => {
+        failures.push(attempt);
+        return Promise.resolve({ name: "Error", message: "offline" });
+      },
+    });
+  let post = await open();
+  const send = (key: string) => {
+    post.send({
+      key,
+      kind: "app",
+      address: { teamId: "a" },
+      event: { text: key },
+    });
+  };
+  // A try has begun once its own wait is set.
+  const begin = async () => {
+    const tick = post.tick();
+    while (vi.getTimerCount() === 0)
+      await new Promise((resolve) => setImmediate(resolve));
+    return { tick };
+  };
+  const wait = async (ms: number) => {
+    const { tick } = await begin();
+    await vi.advanceTimersByTimeAsync(ms);
+    await tick;
+  };
+  const untilDue = async () => {
+    const due = (await post.wakeState()).nextWakeAt;
+    if (due === null) throw new Error("Nothing is due");
+    await vi.advanceTimersByTimeAsync(Math.max(0, due - Date.now()));
+  };
+
+  // Slow: the second try joins the first, and nothing is called a failure.
+  send("slow");
+  await wait(10_000);
+  expect(post.read("slow")).toMatchObject({ state: "pending" });
+  await untilDue();
+  const joined = await begin();
+  await vi.advanceTimersByTimeAsync(5_000);
+  answers[0]?.accept();
+  await joined.tick;
+  expect(post.read("slow")).toEqual({ state: "delivered" });
+  expect([answers.length, failures]).toEqual([1, []]);
+
+  // Answered between two tries, even long after the lease: the answer counts.
+  send("between");
+  await wait(10_000);
+  answers[1]?.accept();
+  await vi.advanceTimersByTimeAsync(200_000);
+  await post.tick();
+  expect(post.read("between")).toEqual({ state: "delivered" });
+  expect([answers.length, failures]).toEqual([2, []]);
+
+  // Really failed: that is reported once, and the next try delivers anew.
+  send("failed");
+  await wait(10_000);
+  answers[2]?.fail();
+  await untilDue();
+  await post.tick();
+  expect(failures).toHaveLength(1);
+  await untilDue();
+  const again = await begin();
+  expect(answers).toHaveLength(4);
+  answers[3]?.accept();
+  await again.tick;
+  expect(post.read("failed")).toEqual({ state: "delivered" });
+
+  // Never answers: only once its lease has run out is it sent again.
+  send("hung");
+  const sentAt = Date.now();
+  while (answers.length < 6) {
+    await wait(10_000);
+    await untilDue();
+    if (Date.now() - sentAt > 1_000_000) throw new Error("Never sent again");
+  }
+  expect(Date.now() - sentAt).toBeGreaterThanOrEqual(110_000);
+
+  // The host ends during an attempt: the next host delivers anew.
+  send("cut off");
+  answers.at(-1)?.accept();
+  await post.tick();
+  const cutOff = await begin();
+  // Should the first host come back, it may not settle what it lost.
+  const lost = expect(cutOff.tick).rejects.toThrow("settlement rejected");
+  const before = answers.length;
+  post = await open();
+  const anew = (async () => {
+    while (post.read("cut off")?.state === "pending") {
+      await post.tick();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  })();
+  while (answers.length === before) {
+    await new Promise((resolve) => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  answers.at(-1)?.accept();
+  await anew;
+  expect(answers).toHaveLength(before + 1);
+  expect(post.read("cut off")).toEqual({ state: "delivered" });
+  await vi.advanceTimersByTimeAsync(10_000);
+  await lost;
+});
+
 it("orders different event kinds for one recipient through lost receipts without delaying another namespace", async () => {
   const owner = sqliteOwner();
   const applied: string[] = [];

@@ -196,6 +196,14 @@ export function openSqlPost<R extends Record<string, PostRegistryRoute>>(
       "relational Post adapters do not support route deadlines",
       "relational-deadline-unsupported",
     );
+  if (
+    Object.values(options.routes).some(
+      (route) => route.attemptLeaseMs !== undefined,
+    )
+  )
+    throw new PostError(
+      "relational Post adapters do not support attempt leases",
+    );
   const policy = Schema.decodeUnknownSync(
     Schema.Struct({
       maxAttempts: Schema.Int.check(

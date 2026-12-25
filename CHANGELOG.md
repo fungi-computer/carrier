@@ -1,5 +1,17 @@
 # @fungi.computer/carrier
 
+## 0.5.4
+
+### Patch Changes
+
+- Changes since 0.5.3:
+
+  - fix(carrier): say in the API pages how long one attempt may hold a delivery
+  - fix(carrier): run one attempt at a time for a slow App
+
+- Updated dependencies
+  - @fungi.computer/watchdog@0.5.0
+
 ## 0.5.3
 
 ### Patch Changes

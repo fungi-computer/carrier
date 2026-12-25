@@ -299,12 +299,18 @@ label. A SQLite-backed route may opt into a retry lifetime of at most seven days
 with `deadlineMs`; Post stores its absolute deadline at admission and settles an
 undelivered row as an `expired` dead letter when the deadline is reached.
 Deadline routes retry until expiry rather than using the ordinary attempt
-ceiling. Omitted deadlines preserve the existing retry budget. Every event route
-to the same namespace shares that label, so different event kinds for one
-recipient keep producer order. The receiver implements `deliver(envelope)` and
-calls `admitPost` inside its own SQLite transaction, so the event mutation and
-admission receipt commit together. Keys must identify the producing event across
-all senders to that receiver.
+ceiling. Omitted deadlines preserve the existing retry budget. A try waits 10
+seconds for its receiver, then lets the producer's other deliveries go. A
+SQLite-backed route whose receiver may work longer sets `attemptLeaseMs`: a
+later try then joins the attempt still under way instead of delivering again,
+until it answers or its lease runs out. Such a try is slow, not failed, so
+`onFailure` is not called for it. The attempts live in the host's memory: when
+the host ends, the next one delivers anew, so receivers stay idempotent. Every
+event route to the same namespace shares that label, so different event kinds
+for one recipient keep producer order. The receiver implements
+`deliver(envelope)` and calls `admitPost` inside its own SQLite transaction, so
+the event mutation and admission receipt commit together. Keys must identify the
+producing event across all senders to that receiver.
 
 Construct `createPost` with the producer's structural SQLite `owner`, typed
 `routes`, Watchdog's `transactional` projection, a clock, and a durable
@@ -364,10 +370,11 @@ consumer cursors are untouched. A full cleanup batch arms another wake.
 
 `@fungi.computer/carrier/post-d1` and `/post-postgres` bind the ordinary Post
 address and event registry to Watchdog's database adapters. These relational
-adapters use the same Watchdog attempt owner and do not support route deadlines.
-Constructing either adapter with a route that sets `deadlineMs` throws
-`PostError` with `reason: "relational-deadline-unsupported"` before database
-access. Use SQLite-backed Post for deadline routes. Apply `postD1Schema` or
+adapters use the same Watchdog attempt owner and do not support route deadlines
+or `attemptLeaseMs`; a route that sets the lease is refused too. Constructing
+either adapter with a route that sets `deadlineMs` throws `PostError` with
+`reason: "relational-deadline-unsupported"` before database access. Use
+SQLite-backed Post for deadline routes. Apply `postD1Schema` or
 `postPostgresSchema` alongside the matching Watchdog schema through your
 migration tool.
 

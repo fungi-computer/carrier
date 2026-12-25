@@ -12,6 +12,7 @@ import {
   deliverPost,
   postDisposition,
   deliveryReceipt,
+  type PostAttempts,
 } from "./internal/post-execution.js";
 
 import { defineIdFamily } from "@fungi.computer/cairn";
@@ -100,6 +101,12 @@ export type PostRoute<A, E, D = E, AI = A, EI = E, DI = EI> = Readonly<{
   addressKind: string;
   /** Optional SQLite Post lifetime of 1 ms to 7 days from admission; relational adapters reject it. */
   deadlineMs?: number | undefined;
+  /**
+   * For a receiver that may work longer than the 10 seconds one try waits:
+   * later tries join that attempt instead of delivering again, until it answers
+   * or this lease runs out. Only SQLite Post has it.
+   */
+  attemptLeaseMs?: number | undefined;
   /** Address parser for this kind. */
   address: Schema.Codec<A, AI>;
   /** Staged event parser for this kind. */
@@ -158,6 +165,12 @@ export type PostRegistryRoute = Readonly<{
   addressKind: string;
   /** Optional SQLite Post lifetime of 1 ms to 7 days from admission; relational adapters reject it. */
   deadlineMs?: number | undefined;
+  /**
+   * For a receiver that may work longer than the 10 seconds one try waits:
+   * later tries join that attempt instead of delivering again, until it answers
+   * or this lease runs out. Only SQLite Post has it.
+   */
+  attemptLeaseMs?: number | undefined;
   /** Parser for this address kind. */
   address: Schema.Codec<unknown, unknown>;
   /** Parser for this event kind. */
@@ -254,6 +267,8 @@ export function definePostRoute<A, E, D = E, AI = A, EI = E, DI = EI>(
         Schema.isBetween({ minimum: 1, maximum: maxRouteDeadlineMs }),
       ),
     )(route.deadlineMs);
+  if (route.attemptLeaseMs !== undefined && !(route.attemptLeaseMs >= 10_000))
+    throw new PostError("an attempt's lease must cover the wait of one try");
   return {
     ...route,
     ...delivery,
@@ -529,6 +544,7 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
   }>,
 ): PostRuntime<R> {
   const store = openPostStore(options.owner, options.now);
+  const attempts: PostAttempts = new Map();
   const rowKey = (key: string) => `post:${key}`;
   const headKey = (kind: string, queue: string) =>
     `post-head:${JSON.stringify([kind, queue])}`;
@@ -695,6 +711,7 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
       attempt: row,
       signal,
       route,
+      held: { attempts, now: options.now },
       savePrepared: (envelope) => {
         store.commit(() => {
           const current = readRow(postKey);
@@ -705,7 +722,9 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
       },
     });
     const lastFailure =
-      evidence.result !== "unavailable" || options.onFailure === undefined
+      evidence.result !== "unavailable" ||
+      evidence.running === true ||
+      options.onFailure === undefined
         ? undefined
         : Schema.decodeUnknownSync(PostFailureSchema)(
             await options.onFailure(
