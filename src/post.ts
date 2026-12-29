@@ -563,6 +563,7 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
       kind: string,
       attempts: number,
       reason: "exhausted" | "expired",
+      envelope: PostEnvelope,
     ) => void;
   }>,
 ): PostRuntime<R> {
@@ -687,7 +688,12 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
     if (metadata !== undefined) receipt = { ...receipt, receipt: metadata };
     putRow(key, receipt);
     if (terminal.state === "dead" && terminal.reason !== "refused")
-      options.onGivenUp?.(row.envelope.kind, attempts, terminal.reason);
+      options.onGivenUp?.(
+        row.envelope.kind,
+        attempts,
+        terminal.reason,
+        row.envelope,
+      );
   };
 
   const retryPolicy: PostRuntime<R>["retryPolicy"] = (job) => {

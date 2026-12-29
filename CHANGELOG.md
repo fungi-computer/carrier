@@ -1,5 +1,13 @@
 # @fungi.computer/carrier
 
+## 0.5.8
+
+### Patch Changes
+
+- Changes since 0.5.7:
+
+  - fix(hub): alert when a Team's queued change is given up
+
 ## 0.5.7
 
 ### Patch Changes

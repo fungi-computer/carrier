@@ -556,7 +556,9 @@ it("bounds unavailable delivery at twenty attempts and retains inspectable dead 
   }
 
   expect(post.jobs()).toMatchObject([{ attempt_count: 20 }]);
-  expect(givenUp).toEqual([["team", 20, "exhausted"]]);
+  expect(givenUp).toMatchObject([
+    ["team", 20, "exhausted", { key: "retry", event: { text: "x" } }],
+  ]);
   expect(post.deadLetters().letters).toMatchObject([
     {
       key: "post:retry",
