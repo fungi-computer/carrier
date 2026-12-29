@@ -522,9 +522,9 @@ Decode at both persisted and DO boundaries with the route's Effect Schema.
 
 #### Parameters
 
-| Parameter | Type                                                                                                                                                                                                                                                                                   |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `options` | `Readonly`\<\{ `routes`: `R`; `owner`: `WatchdogSqliteOwner`; `transactional`: `WatchdogTransactionalProjection`; `now`: () => `number`; `scheduleWake`: (`at`) => `Promise`\<`void`\>; `onFailure?`: (`kind`, `attempt`, `cause`) => `Promise`\<[`PostFailure`](#postfailure)\>; \}\> |
+| Parameter | Type                                                                                                                                                                                                                                                                                                                                           |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `options` | `Readonly`\<\{ `routes`: `R`; `owner`: `WatchdogSqliteOwner`; `transactional`: `WatchdogTransactionalProjection`; `now`: () => `number`; `scheduleWake`: (`at`) => `Promise`\<`void`\>; `onFailure?`: (`kind`, `attempt`, `cause`) => `Promise`\<[`PostFailure`](#postfailure)\>; `onGivenUp?`: (`kind`, `attempts`, `reason`) => `void`; \}\> |
 
 #### Returns
 

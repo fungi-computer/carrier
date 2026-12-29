@@ -1,5 +1,13 @@
 # @fungi.computer/carrier
 
+## 0.5.7
+
+### Patch Changes
+
+- Changes since 0.5.6:
+
+  - fix(hub): log a given-up post and why a waiting app job was refused
+
 ## 0.5.6
 
 ### Patch Changes

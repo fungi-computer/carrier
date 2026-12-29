@@ -512,7 +512,9 @@ it("bounds unavailable delivery at twenty attempts and retains inspectable dead 
   const wakes: number[] = [];
   let now = 100;
   let refuse = false;
+  const givenUp: unknown[] = [];
   const post = await openPost({
+    onGivenUp: (...facts) => givenUp.push(facts),
     routes: {
       team: definePostRoute({
         addressKind: "team",
@@ -554,6 +556,7 @@ it("bounds unavailable delivery at twenty attempts and retains inspectable dead 
   }
 
   expect(post.jobs()).toMatchObject([{ attempt_count: 20 }]);
+  expect(givenUp).toEqual([["team", 20, "exhausted"]]);
   expect(post.deadLetters().letters).toMatchObject([
     {
       key: "post:retry",
@@ -570,6 +573,8 @@ it("bounds unavailable delivery at twenty attempts and retains inspectable dead 
     event: { text: "refuse" },
   });
   await post.tick();
+  // A receiver's refusal is its answer, not Post giving up.
+  expect(givenUp).toHaveLength(1);
   expect(post.deadLetters().letters[0]).toMatchObject({
     key: "post:refused",
     reason: "refused",

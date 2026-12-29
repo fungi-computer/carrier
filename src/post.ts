@@ -558,6 +558,12 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
       attempt: number,
       cause: unknown,
     ) => Promise<PostFailure>;
+    /** A post no more retries will be made for: its attempts or its deadline ran out. */
+    onGivenUp?: (
+      kind: string,
+      attempts: number,
+      reason: "exhausted" | "expired",
+    ) => void;
   }>,
 ): PostRuntime<R> {
   const store = openPostStore(options.owner, options.now);
@@ -680,6 +686,8 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
     } else receipt = terminal;
     if (metadata !== undefined) receipt = { ...receipt, receipt: metadata };
     putRow(key, receipt);
+    if (terminal.state === "dead" && terminal.reason !== "refused")
+      options.onGivenUp?.(row.envelope.kind, attempts, terminal.reason);
   };
 
   const retryPolicy: PostRuntime<R>["retryPolicy"] = (job) => {
