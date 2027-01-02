@@ -1,5 +1,18 @@
 # @fungi.computer/carrier
 
+## 0.6.0
+
+### Minor Changes
+
+- Changes since 0.5.9:
+
+  - feat(discord): post and close for private owner work
+
+### Patch Changes
+
+- Updated dependencies
+  - @fungi.computer/watchdog@0.6.0
+
 ## 0.5.9
 
 ### Patch Changes

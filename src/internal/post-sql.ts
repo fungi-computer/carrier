@@ -362,6 +362,11 @@ export function openSqlPost<R extends Record<string, PostRegistryRoute>>(
         throw new PostError("receipt was not committed");
       if (disposition.state === "dead" && disposition.reason === "exhausted")
         options.onExhausted?.(attempt.envelope, reservation.count);
+      if (
+        disposition.state === "pending" &&
+        disposition.notBefore !== undefined
+      )
+        return { kind: "retry", notBefore: disposition.notBefore };
       return { kind: disposition.state === "pending" ? "retry" : "completed" };
     },
   };

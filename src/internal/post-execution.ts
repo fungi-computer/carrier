@@ -67,7 +67,7 @@ async function joinAttempt(
 /** The settlement a delivery attempt resolves to; internal to the Post backends. */
 export type PostDisposition =
   | Readonly<{ state: "dead"; reason: "refused" | "exhausted" | "expired" }>
-  | Readonly<{ state: "pending" }>
+  | Readonly<{ state: "pending"; notBefore?: number }>
   | Readonly<{ state: "delivered"; cursor?: number }>
   | Readonly<{ state: "keep" }>;
 
@@ -157,6 +157,13 @@ export function postDisposition(
     return route.recordCursor !== undefined
       ? ({ state: "keep" } as const)
       : ({ state: "delivered" } as const);
+  }
+  if (result.status === "retry") {
+    if (options.deadlineExpired === true)
+      return { state: "dead", reason: "expired" };
+    if (!options.retryUntilDeadline && attempts >= maxAttempts)
+      return { state: "dead", reason: "exhausted" };
+    return { state: "pending", notBefore: result.notBefore };
   }
   if (result.status === "refused")
     return { state: "dead", reason: "refused" } as const;

@@ -788,6 +788,11 @@ export function createPost<R extends Record<string, PostRegistryRoute>>(
           retryUntilDeadline: current.deadlineAt !== undefined,
         },
       );
+      if (
+        disposition.state === "pending" &&
+        disposition.notBefore !== undefined
+      )
+        return { kind: "retry", notBefore: disposition.notBefore };
       if (disposition.state === "pending" || disposition.state === "keep")
         return { kind: "retry" };
       if (disposition.state === "delivered") {

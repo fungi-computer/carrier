@@ -90,6 +90,10 @@ type PostDeliveryResult =
   | "duplicate"
   | "refused"
   | Readonly<{
+      status: "retry";
+      notBefore: number;
+    }>
+  | Readonly<{
       status: "accepted" | "duplicate";
       cursor: number;
     }>
@@ -269,6 +273,10 @@ const PostDeliveryResultSchema: Union<
       cursor: Int;
     }>,
     Struct<{
+      status: Literal<"retry">;
+      notBefore: Int;
+    }>,
+    Struct<{
       status: Literals<readonly ["accepted", "duplicate", "refused"]>;
       receipt: Codec<Json, Json, never, never>;
     }>,
@@ -276,7 +284,7 @@ const PostDeliveryResultSchema: Union<
 >;
 ```
 
-Accepted receipt, revision cursor, or permanent refusal returned by a receiver.
+Decode admission, receipt, revision, or the earliest producer retry time.
 
 ---
 

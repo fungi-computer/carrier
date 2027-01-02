@@ -6,6 +6,7 @@ export type PostDeliveryResult =
   | "accepted"
   | "duplicate"
   | "refused"
+  | Readonly<{ status: "retry"; notBefore: number }>
   | Readonly<{ status: "accepted" | "duplicate"; cursor: number }>
   | Readonly<{
       status: "accepted" | "duplicate" | "refused";
@@ -16,10 +17,14 @@ const CursorResultSchema = Schema.Struct({
   status: Schema.Literals(["accepted", "duplicate"]),
   cursor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
-/** Accepted receipt, revision cursor, or permanent refusal returned by a receiver. */
+/** Decode admission, receipt, revision, or the earliest producer retry time. */
 export const PostDeliveryResultSchema = Schema.Union([
   Schema.Literals(["accepted", "duplicate", "refused"]),
   CursorResultSchema,
+  Schema.Struct({
+    status: Schema.Literal("retry"),
+    notBefore: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
   Schema.Struct({
     status: Schema.Literals(["accepted", "duplicate", "refused"]),
     receipt: Schema.Json,
